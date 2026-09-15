@@ -10,6 +10,23 @@ Il file implementa un modello epidemiologico deterministico Stackelberg con:
 - dinamica epidemiologica S-I-H-R-D con ritardi espliciti sui flussi;
 - reinfezioni opzionali (R -> S) tramite ritardo fisso tau_IRS.
 
+La configurazione del modello e organizzata tramite dataclass:
+- ParametriEpidemiologici: N, beta, h, tau_IH, tau_IR, tau_HR, mu_H,
+  tau_HD, considera_reinfezioni, tau_IRS e potenza_contatto;
+- ParametriCosto: costi degli infetti, saturazione e capacita ospedaliera,
+  clipping numerico e penalizzazione del controllo;
+- ParametriComportamentali: prescrizione, rischio percepito, compliance e
+  parametri delle utility quadratica e logaritmica;
+- ConfigurazioneControllo: limiti c_min/c_max, c_iniziale, frequenza MPC,
+  orizzonte predittivo, griglia, soglia di attivazione e isteresi;
+- StatoEpidemiologico: compartimenti S, I, R, H, D in un singolo istante;
+- RisultatoSimulazione: traiettorie, schedule di controllo e comportamento,
+  rischio percepito e log delle ottimizzazioni.
+
+I valori default dei parametri del modello sono definiti direttamente nelle
+quattro dataclass di configurazione. Restano globali le impostazioni di
+esecuzione e le configurazioni delle scansioni sperimentali.
+
 La run principale non esegue una sola simulazione, ma confronta due specifiche
 di utilita dei follower:
 - best response quadratica;
@@ -68,6 +85,14 @@ Aggiornamento stati:
 - R_{t+1} = max(0, R_t + new_recoveries_non_h_t + new_recoveries_h_t - new_waning_immunity_t)
 - D_{t+1} = max(0, D_t + new_deaths_h_t)
 
+Questo calcolo (flussi + aggiornamento dei 5 compartimenti per un singolo
+passo) e centralizzato nella funzione aggiorna_stato_epidemiologico(), che
+riceve lo stato al tempo t, la socialita effettiva e le code storiche dei
+flussi (per gestire i ritardi tau_*) e restituisce lo stato al tempo t+1.
+Sia simula_finestra_predizione_stackelberg() sia il ciclo giornaliero della
+simulazione completa invocano questa unica funzione, cosi la logica di
+evoluzione epidemiologica non e piu duplicata tra le due sedi.
+
 6) Costo del governo su finestra MPC
 ------------------------------------
 J(c_s) = J_epidemico + J_controllo
@@ -85,60 +110,66 @@ Il governo ottimizza c_s su griglia in [c_min, c_max].
 PARAMETRI DEFAULT PRINCIPALI (ALLINEATI AL FILE)
 =================================================
 
-Epidemiologia:
+Epidemiologia (ParametriEpidemiologici):
 - N = 100000
-- I_t0 = 10
-- R_t0 = 0
-- S_t0 = N - I_t0 - R_t0
 - beta = 0.3
-- gamma = 0.06
-- T = 560
-- R0 = beta / gamma = 5.0
+- h = 0.04
+- tau_IH = 8
+- tau_IR = 13
+- tau_HR = 10
+- mu_H = 0.017
+- tau_HD = 7
+- considera_reinfezioni = True
+- tau_IRS = 240.0
+- potenza_contatto = 1.0
 
-Costo sanitario:
+Stato iniziale (crea_stato_iniziale):
+- I = 10
+- R = 0
+- H = 0
+- D = 0
+- S = N - I - R
+
+Costo sanitario (ParametriCosto):
 - costo_infetto_giornaliero = 10.0
 - k_saturazione_ospedali = 100.0
 - alpha_saturazione_ospedali = 6
 - capacita_ospedaliera_infetti = 150.0
-- cap_argomento_exp_saturazione_default = 50.0
+- cap_argomento_exp_saturazione = 50.0
+- lambda_reg_controllo = 14.0
+- lambda_reg_controllo_cumulato = 0.0
 
-Ospedalizzazione/guarigione/decessi (ritardi espliciti):
-- H_t0_default = 0.0
-- D_t0_default = 0.0
-- h_default = 0.04
-- mu_H_default = 0.017
-- tau_IH_default = 8
-- tau_IR_default = 13
-- tau_HR_default = 10
-- tau_HD_default = 7
+Ospedalizzazione, guarigione e decessi sono inclusi in
+ParametriEpidemiologici; H, D e le condizioni iniziali I/R sono contenuti in
+StatoEpidemiologico.
 
-Controllo MPC:
-- lambda_reg_controllo_default = 14.0
-- intervallo_controllo_default = 80
-- orizzonte_predizione_default = 80
-- c_min_default = 0.05
-- c_max_default = 200.0
-- c_iniziale_default = c_min_default
-- soglia_attivazione_controllo_default = 0.005
-- fattore_isteresi_default = 0.3
-- num_grid_points_default = 401
+Controllo MPC (ConfigurazioneControllo):
+- c_iniziale = 0.05
+- c_min = 0.05
+- c_max = 200.0
+- intervallo_controllo = 80
+- orizzonte_predizione = 80
+- soglia_attivazione_controllo = 0.005
+- fattore_isteresi = 0.3
+- num_grid_points = 401
 
-Follower quadratico:
-- kappa_prescrizione_default = 0.05
-- rho_rischio_default = 1.5
-- eta_compliance_default = 12.0
-- lambda_rischio_quadratica_default = 1.0
+Nei default, c_iniziale e c_min devono restare uguali.
 
-Follower logaritmico:
-- a_logaritmica_default = 1.5
-- epsilon_logaritmica_default = 1e-3
-- lambda_rischio_logaritmica_default = 4.0
-- rho_rischio_logaritmica_default = rho_rischio_default
-- num_grid_logaritmica_default = 101
+Follower quadratico (ParametriComportamentali):
+- kappa_prescrizione = 0.05
+- rho_rischio = 1.5
+- eta_compliance = 12.0
+- lambda_rischio_quadratica = 1.0
+
+Follower logaritmico (ParametriComportamentali):
+- a_logaritmica = 1.5
+- epsilon_logaritmica = 1e-3
+- lambda_rischio_logaritmica = 4.0
+- num_grid_logaritmica = 101
 
 Reinfezioni e profili:
-- considera_reinfezioni_default = True
-- tau_IRS_default = 240.0
+- considera_reinfezioni = True (in ParametriEpidemiologici)
+- tau_IRS = 240.0 (in ParametriEpidemiologici)
 - profilo_prudente = "prudente"
 - profilo_target_driven = "target-driven"
 - default operativo: profilo prudente (scansioni disattivate)
@@ -159,7 +190,6 @@ Supporto numerico:
 - configura_flag_scansioni
 - stampa_progresso_simulazione
 - somma_sicura
-- overload_ospedaliero
 - costruisci_griglia_controllo
 
 Costi epidemiologici:
@@ -169,14 +199,26 @@ Costi epidemiologici:
 - calcola_costo_epidemiologico_cumulato_con_controllo_variabile
 
 Core Stackelberg:
+- aggiorna_stato_epidemiologico
 - simula_finestra_predizione_stackelberg
 - costo_previsto_su_finestra_stackelberg
 - ottimizza_c_s_su_finestra_stackelberg
+- _simula_sir_stackelberg_con_parametri
 - simula_sir_stackelberg_con_controllo_periodico
 
 Analisi e output:
 - plot_dinamica_compartimenti_stackelberg
 - plot_controllo_e_comportamento_stackelberg
+- main
+- esegui_confronto_quadratica_vs_logaritmica
+- genera_grafici_confronto
+- crea_stato_iniziale
+- verifica_configurazione_modello
+- verifica_invarianti_simulazione
+- esegui_test_modello
+
+Funzioni nel modulo stackelberg_experiments.py:
+- overload_ospedaliero
 - esegui_scansione_alpha_lambda
 - esegui_scansione_trigger_isteresi
 - esegui_scansione_comportamento
@@ -184,9 +226,6 @@ Analisi e output:
 - valuta_scenario_target_picco
 - esegui_scansione_target_picco
 - esegui_scansione_target_picco_due_stadi
-- main
-- esegui_confronto_quadratica_vs_logaritmica
-- genera_grafici_confronto
 
 
 FLUSSO PRINCIPALE EFFETTIVO
@@ -209,6 +248,184 @@ main() esegue:
 6) generazione e salvataggio grafici;
 7) visualizzazione grafici se mostra_grafici_default = True.
 
+La simulazione puo essere eseguita anche direttamente senza usare i globali dei
+parametri del modello:
+
+  risultato = simula_sir_stackelberg_con_controllo_periodico(T=T)
+
+La funzione usa le dataclass default e permette di passare configurazioni
+personalizzate tramite stato_iniziale, parametri_epidemiologici,
+parametri_costo, parametri_comportamentali e configurazione_controllo.
+Restituisce un RisultatoSimulazione, i cui dati si leggono tramite attributi
+nominati come risultato.I e risultato.c_schedule.
+
+Le verifiche rapide si eseguono con:
+
+  risultato_test = esegui_test_modello(giorni_test=2)
+
+Questi test controllano limiti dei parametri, coerenza di S = N - I - R,
+uguaglianza tra c_iniziale e c_min nei default, estremi della griglia,
+monotonia della prescrizione sociale, dimensioni e non negativita delle
+traiettorie e conservazione della popolazione. Non vengono eseguiti
+automaticamente durante l'import o la simulazione ordinaria.
+
+
+ORDINE DI INVOCAZIONE DELLE FUNZIONI NELLA RUN PRINCIPALE
+==========================================================
+
+Il percorso avviato eseguendo il file e il seguente:
+
+1) if __name__ == "__main__" invoca main().
+2) main() invoca esegui_confronto_quadratica_vs_logaritmica(), che esegue una
+  simulazione con tipo_best_response="quadratica" e una seconda con
+  tipo_best_response="logaritmica".
+3) Ciascuna delle due run invoca simula_sir_stackelberg_con_controllo_periodico(),
+  che e un wrapper sottile che delega subito a
+  _simula_sir_stackelberg_con_parametri(), dove risiede il ciclo temporale del
+  modello S-I-H-R-D. All'avvio e ai checkpoint di avanzamento essa invoca
+  stampa_progresso_simulazione(), se verbose_progress e attivo.
+4) A ogni giorno del ciclo, la simulazione invoca nell'ordine:
+  - socialita_prescritta_da_governo(): traduce il controllo c_s nella
+    socialita prescritta x_bar;
+  - rischio_percepito(): calcola p_t da infetti e ospedalizzati;
+  - best_response_cittadino_quadratica() oppure
+    best_response_cittadino_logaritmica(): determina la socialita effettiva
+    x_star. Il ramo logaritmico invoca a sua volta
+    utilita_cittadino_logaritmica() per valutare la griglia di scelte;
+  - aggiorna_stato_epidemiologico(): calcola il fattore di contatto tramite
+    fattore_contatto_da_socialita() e aggiorna in un solo punto i 5
+    compartimenti e le code dei flussi ritardati.
+5) Quando gli infetti attivi superano la soglia e scade il checkpoint MPC,
+  simula_sir_stackelberg_con_controllo_periodico() invoca
+  ottimizza_c_s_su_finestra_stackelberg(). Questa costruisce la griglia con
+  costruisci_griglia_controllo() e, per ogni candidato c_s, invoca
+  costo_previsto_su_finestra_stackelberg().
+6) costo_previsto_su_finestra_stackelberg() invoca
+  simula_finestra_predizione_stackelberg() per proiettare il sistema
+  sull'orizzonte MPC. La finestra ripete la sequenza follower (socialita
+  prescritta, rischio, best response) e invoca essa stessa
+  aggiorna_stato_epidemiologico() per far evolvere lo stato; il costo della
+  finestra e calcolato da calcola_costo_epidemiologico_cumulato(), che usa
+  calcola_costo_epidemiologico_istantaneo() e somma_sicura().
+7) Dopo entrambe le simulazioni,
+  esegui_confronto_quadratica_vs_logaritmica() invoca
+  calcola_costo_epidemiologico_cumulato_con_controllo_variabile() per le
+  metriche finali; questa usa calcola_costo_epidemiologico_istantaneo() e
+  somma_sicura().
+8) main() invoca genera_grafici_confronto(), che invoca due volte
+  plot_dinamica_compartimenti_stackelberg() e due volte
+  plot_controllo_e_comportamento_stackelberg(). Quest'ultima invoca
+  calcola_traiettoria_costo_epidemiologico_istantaneo(), basata su
+  calcola_costo_epidemiologico_istantaneo().
+
+
+ALBERO DELLE INVOCAZIONI DELLA RUN PRINCIPALE
+==============================================
+
+Questa vista mostra quale funzione chiama quale altra funzione e in quale fase
+della run. Le frecce indicano una chiamata; i rami tra parentesi quadre sono
+eseguiti soltanto quando la relativa condizione e verificata.
+
+if __name__ == "__main__"
+-> main()
+  -> esegui_confronto_quadratica_vs_logaritmica()
+    -> simula_sir_stackelberg_con_controllo_periodico(..., tipo="quadratica")
+    |  -> _simula_sir_stackelberg_con_parametri()
+    |     -> [avvio e checkpoint, se verbose_progress] stampa_progresso_simulazione()
+    |     -> [a ogni giorno]
+    |     |  -> [se controllo attivo e checkpoint MPC] ottimizza_c_s_su_finestra_stackelberg()
+    |     |  |  -> costruisci_griglia_controllo()
+    |     |  |  -> [per ogni candidato c_s] costo_previsto_su_finestra_stackelberg()
+    |     |  |     -> simula_finestra_predizione_stackelberg()
+    |     |  |     |  -> [a ogni giorno della finestra] socialita_prescritta_da_governo()
+    |     |  |     |  -> rischio_percepito()
+    |     |  |     |  -> best_response_cittadino_quadratica()
+    |     |  |     |  -> aggiorna_stato_epidemiologico()
+    |     |  |     |     -> fattore_contatto_da_socialita()
+    |     |  |     -> calcola_costo_epidemiologico_cumulato()
+    |     |  |        -> calcola_costo_epidemiologico_istantaneo()
+    |     |  |        -> somma_sicura()
+    |     |  -> socialita_prescritta_da_governo()
+    |     |  -> rischio_percepito()
+    |     |  -> best_response_cittadino_quadratica()
+    |     |  -> aggiorna_stato_epidemiologico()
+    |     |     -> fattore_contatto_da_socialita()
+    |  -> simula_sir_stackelberg_con_controllo_periodico(..., tipo="logaritmica")
+    |  -> _simula_sir_stackelberg_con_parametri()
+    |     -> [avvio e checkpoint, se verbose_progress] stampa_progresso_simulazione()
+    |     -> [a ogni giorno]
+    |     |  -> [se controllo attivo e checkpoint MPC] ottimizza_c_s_su_finestra_stackelberg()
+    |     |  |  -> costruisci_griglia_controllo()
+    |     |  |  -> [per ogni candidato c_s] costo_previsto_su_finestra_stackelberg()
+    |     |  |     -> simula_finestra_predizione_stackelberg()
+    |     |  |     |  -> socialita_prescritta_da_governo()
+    |     |  |     |  -> rischio_percepito()
+    |     |  |     |  -> best_response_cittadino_logaritmica()
+    |     |  |     |     -> utilita_cittadino_logaritmica()
+    |     |  |     |  -> aggiorna_stato_epidemiologico()
+    |     |  |     |     -> fattore_contatto_da_socialita()
+    |     |  |     -> calcola_costo_epidemiologico_cumulato()
+    |     |  |        -> calcola_costo_epidemiologico_istantaneo()
+    |     |  |        -> somma_sicura()
+    |     |  -> socialita_prescritta_da_governo()
+    |     |  -> rischio_percepito()
+    |     |  -> best_response_cittadino_logaritmica()
+    |     |  |  -> utilita_cittadino_logaritmica()
+    |     |  -> aggiorna_stato_epidemiologico()
+    |     |     -> fattore_contatto_da_socialita()
+    -> calcola_costo_epidemiologico_cumulato_con_controllo_variabile()
+    |  -> calcola_costo_epidemiologico_istantaneo()
+    |  -> somma_sicura()
+  -> genera_grafici_confronto()
+    -> plot_dinamica_compartimenti_stackelberg() [quadratica]
+    -> plot_controllo_e_comportamento_stackelberg() [quadratica]
+    |  -> calcola_traiettoria_costo_epidemiologico_istantaneo()
+    |     -> calcola_costo_epidemiologico_istantaneo()
+    -> plot_dinamica_compartimenti_stackelberg() [logaritmica]
+    -> plot_controllo_e_comportamento_stackelberg() [logaritmica]
+      -> calcola_traiettoria_costo_epidemiologico_istantaneo()
+        -> calcola_costo_epidemiologico_istantaneo()
+
+Nota: nella simulazione logaritmica, la chiamata a
+utilita_cittadino_logaritmica() avviene ripetutamente durante la valutazione
+della griglia della best response. Il numero di chiamate dell'intero sottoramo
+MPC dipende dal numero di ottimizzazioni attivate dalla soglia, dalla dimensione
+della griglia di controllo e dall'orizzonte di predizione.
+
+Funzioni non invocate dalla run principale
+------------------------------------------
+Le seguenti funzioni non sono raggiungibili dal percorso
+__main__ -> main() con i default correnti. Sono conservate nel modulo
+stackelberg_experiments.py come strumenti opzionali di analisi e ricalibrazione;
+ogni definizione e preceduta dal commento
+"NON INVOCATA NELLA RUN PRINCIPALE":
+
+- overload_ospedaliero: calcola una misura di sovraccarico ospedaliero;
+- esegui_scansione_alpha_lambda: esplora la griglia dei parametri alpha e lambda;
+- esegui_scansione_trigger_isteresi: esplora soglia di attivazione e isteresi;
+- esegui_scansione_comportamento: esplora parametri del comportamento dei cittadini;
+- calibra_parametri_logaritmica_min_picco_due_stadi: calibra la variante logaritmica;
+- valuta_scenario_target_picco: valuta uno scenario per le scansioni del picco;
+- esegui_scansione_target_picco: esegue una scansione sul target di picco;
+- esegui_scansione_target_picco_due_stadi: esegue la versione in due stadi.
+
+configura_flag_scansioni() resta invece in deterministic_stackelberg.py perche
+viene invocata all'import del modulo: costruisce i flag default delle scansioni,
+pur non essendo chiamata durante la simulazione ordinaria.
+
+Per eseguire una calibrazione, importare esplicitamente il nuovo modulo, ad esempio:
+
+from stackelberg_experiments import esegui_scansione_alpha_lambda
+
+ATTENZIONE (disallineamento attuale): stackelberg_experiments.py importa da
+deterministic_stackelberg ancora attributi del vecchio schema pre-dataclass
+(es. S_t0, I_t0, R_t0, gamma, c_iniziale_default, c_min_default, c_max_default),
+che non esistono piu nel modulo core dopo il refactor a dataclass
+(ParametriEpidemiologici, ConfigurazioneControllo, ecc.). Allo stato attuale
+l'import di stackelberg_experiments.py fallisce con AttributeError: il modulo
+va aggiornato per leggere i parametri dalle dataclass prima di poter essere
+usato.
+
 
 OUTPUT GRAFICI SALVATI
 ======================
@@ -226,3 +443,8 @@ NOTE DI ALLINEAMENTO
 - Le scansioni/calibrazioni sono disponibili ma non sono parte del flusso
   automatico di main() in profilo prudente.
 - I default qui riportati sono quelli definiti nel codice corrente.
+- L'evoluzione dei compartimenti S, I, H, R, D per un singolo passo temporale
+  e centralizzata in aggiorna_stato_epidemiologico(), condivisa da
+  simula_finestra_predizione_stackelberg() e dal ciclo di
+  _simula_sir_stackelberg_con_parametri(): la logica di flusso non e piu
+  duplicata tra le due sedi.

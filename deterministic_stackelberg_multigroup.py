@@ -160,9 +160,9 @@ I_t0_gruppi_default = np.array([6.0, 3.0, 1.0])
 R_t0_gruppi_default = np.zeros(3)
 S_t0_gruppi_default = N_gruppi_default - I_t0_gruppi_default - R_t0_gruppi_default
 matrice_contatti_default = np.array([
-    [1.00, 0.55, 0.30],
-    [0.55, 1.00, 0.45],
-    [0.30, 0.45, 1.00],
+    [1.00, 1.00, 1.00],
+    [1.00, 1.00, 1.00],
+    [1.00, 1.00, 1.00],
 ])
 h_gruppi_default = np.array([0.02, 0.05, 0.12])
 mu_H_gruppi_default = np.array([0.004, 0.018, 0.075])

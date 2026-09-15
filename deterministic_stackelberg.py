@@ -1,142 +1,108 @@
-"""
-Modello Epidemiologico SIR â€” Stackelberg Game (Governo vs Cittadini)
-====================================================================
+"""Modello epidemiologico deterministico Stackelberg governo-cittadini.
 
-Struttura gerarchica:
-1. Governo (leader) sceglie c_s, spesa pubblica per controllo.
-2. Cittadini (followers) osservano c_s e scelgono socialita x_t^*.
-3. Dinamica SIR evolve in base a x_t^*.
+Il modulo implementa la dinamica S-I-H-R-D, il comportamento dei cittadini,
+l'ottimizzazione MPC del controllo pubblico e il confronto tra best response
+quadratica e logaritmica. La configurazione e organizzata tramite dataclass.
 
-Questo file estende deterministic.py aggiungendo il layer comportamentale dei cittadini.
-
-NOTA TEORICA SUL PROCESSO DI OTTIMIZZAZIONE
--------------------------------------------
-
-Il modello e gerarchico:
-1. Il governo sceglie una spesa di controllo c_s.
-2. La spesa c_s viene tradotta in una prescrizione di socialita x_bar(c_s).
-3. I cittadini osservano x_bar(c_s) e il rischio percepito p_t, poi scelgono la
-   propria socialita effettiva x_t^*.
-4. La dinamica SIR evolve usando x_t^* nel termine di contagio.
-5. Il governo valuta il costo totale previsto sulla finestra e sceglie il c_s che lo minimizza.
-
-1) Mappa controllo -> prescrizione sociale
-
-Nel codice si usa la forma logistica:
-
-    x_bar(c_s) = 1 / (1 + kappa * c_s)
-
-Perche: all'aumentare di c_s la prescrizione diventa piu restrittiva, ma resta
-sempre compresa in [0, 1]. Se c_s = 0, allora x_bar = 1 e non c'e restrizione.
-
-2) Rischio percepito dai cittadini
-
-    p_t = clip(rho_rischio * I_t / N, 0, 1)
-
-Perche: i cittadini non reagiscono solo alla prescrizione, ma anche allo stato
-epidemico corrente. Se gli infetti aumentano, aumenta il rischio percepito.
-
-3) Best response dei cittadini
-
-Nel caso quadratico, la funzione di utilita e:
-
-    U_t(x) = - lambda * p_t * x - (eta / 2) * (x - x_bar)^2
-
-La condizione del primo ordine produce:
-
-    x_t^* = x_bar - (lambda * p_t) / eta
-
-Poi si applica clipping in [0, 1].
-
-Perche:
-- lambda * p_t * x rappresenta il costo sanitario percepito.
-- (eta / 2) * (x - x_bar)^2 misura il costo di non conformarsi alla prescrizione.
-
-Quindi c_s entra in x_t^* indirettamente tramite x_bar(c_s): se il governo aumenta
-c_s, allora x_bar diminuisce e, a parita di rischio, tende a diminuire anche x_t^*.
-
-4) Ingresso di x_t^* nelle equazioni di diffusione
-
-La socialita effettiva non entra da sola, ma tramite un fattore di contatto:
-
-    f(x_t^*) = (x_t^*)^potenza
-
-Nel file la simulazione usa potenza = 1.0, quindi:
-
-    f(x_t^*) = x_t^*
-
-Le nuove infezioni diventano:
-
-    new_infections_t = f(x_t^*) * beta * S_t * I_t / N
-
-e quindi:
-
-    S_(t+1) = S_t - new_infections_t
-    I_(t+1) = I_t + new_infections_t - gamma * I_t
-    R_(t+1) = R_t + gamma * I_t
-
-Perche usare f(x) = x^potenza:
-- con potenza = 1 il contatto cresce linearmente con la socialita;
-- con potenza > 1 il contagio cresce in modo convesso, cioe piccole riduzioni di
-  socialita possono abbattere piu che proporzionalmente i contatti, utile se si
-  vuole rappresentare matching o aggregazioni sociali dense;
-- con potenza < 1 si otterrebbe invece una risposta concava.
-
-La potenza e quindi un parametro strutturale che lega comportamento individuale e
-intensita dei contatti epidemiologici.
-
-5) Come c_s entra nella funzione costo del governo
-
-Sulla finestra di previsione, il governo valuta:
-
-    J(c_s) = costo_epidemico_previsto(c_s) + costo_controllo(c_s)
-
-Nel codice:
-
-    costo_epidemico_previsto(c_s) = sum_t [ c_i * I_t + k * exp(alpha * I_t) ]
-    costo_controllo(c_s) = lambda_reg_controllo * c_s^2 * (orizzonte + 1)
-
-Nella versione attuale del file, c_s NON entra direttamente nel costo di
-stato istantaneo tramite un termine proporzionale ai suscettibili. Entra invece:
-
-- indirettamente, modificando la traiettoria prevista di I_t tramite
-  c_s -> x_bar -> x_t^* -> new_infections_t;
-- direttamente, tramite la penalizzazione quadratica lambda_reg_controllo * c_s^2.
-
-6) Problema di ottimizzazione risolto dal governo
-
-Il governo esegue una grid search su c_s in [c_min, c_max]. Per ogni candidato:
-
-    a) calcola x_bar(c_s)
-    b) simula la finestra SIR con la best response dei cittadini
-    c) calcola il costo totale J(c_s)
-
-Poi seleziona:
-
-    c_s^* = argmin_{c_s in [c_min, c_max]} J(c_s)
-
-Perche: il governo internalizza la risposta comportamentale dei cittadini e non
-ottimizza direttamente sul solo stato epidemiologico, ma sul costo complessivo che
-bilancia danno epidemico e costo della policy.
-
-7) Stato operativo corrente del file
-
-La versione attuale del file distingue due profili di lavoro:
-
-- assetto prudente: simulazione base attiva, scansioni di calibrazione spente;
-- assetto target-driven: attivazione delle scansioni su parametri, compresa la
-    calibrazione a due stadi su (lambda_reg_controllo, c_max) per avvicinare il
-    picco infetti a un benchmark prefissato.
-
-Le funzioni di scansione restano nel file per riuso e confronto, ma sono trattate
-come strumenti di analisi e non come parte della simulazione base.
+Formule, parametri, flusso di esecuzione e test rapidi sono documentati in
+descrizione_dettagliata_deterministic_stackelberg.txt.
 """
 
 # =============================================================================
 # 1. Import delle librerie
 # =============================================================================
+from dataclasses import dataclass, replace
+
 import numpy as np
 import matplotlib.pyplot as plt
+
+
+@dataclass
+class ParametriEpidemiologici:
+    """Parametri che descrivono la dinamica epidemiologica e i ritardi."""
+
+    N: float = 100_000
+    beta: float = 0.3
+    h: float = 0.04
+    tau_IH: int = 8
+    tau_IR: int = 13
+    tau_HR: int = 10
+    mu_H: float = 0.017
+    tau_HD: int = 7
+    considera_reinfezioni: bool = True
+    tau_IRS: float = 240.0
+    potenza_contatto: float = 1.0
+
+
+@dataclass
+class ParametriCosto:
+    """Parametri usati per calcolare il costo epidemico e della policy."""
+
+    costo_infetto_giornaliero: float = 10.0
+    k_saturazione_ospedali: float = 100.0
+    alpha_saturazione_ospedali: float = 6.0
+    capacita_ospedaliera_infetti: float = 150.0
+    cap_argomento_exp_saturazione: float = 50.0
+    lambda_reg_controllo: float = 14.0
+    lambda_reg_controllo_cumulato: float = 0.0
+
+
+@dataclass
+class ParametriComportamentali:
+    """Parametri della prescrizione e della best response dei cittadini."""
+
+    kappa_prescrizione: float = 0.05
+    rho_rischio: float = 1.5
+    eta_compliance: float = 12.0
+    tipo_best_response: str = "quadratica"
+    a_logaritmica: float = 1.5
+    epsilon_logaritmica: float = 1e-3
+    lambda_rischio_logaritmica: float = 4.0
+    num_grid_logaritmica: int = 101
+    lambda_rischio_quadratica: float = 1.0
+
+
+@dataclass
+class ConfigurazioneControllo:
+    """Limiti e frequenza del controllo periodico del governo."""
+
+    c_iniziale: float = 0.05
+    c_min: float = 0.05
+    c_max: float = 200.0
+    intervallo_controllo: int = 80
+    orizzonte_predizione: int = 80
+    num_grid_points: int = 401
+    soglia_attivazione_controllo: float = 0.005
+    fattore_isteresi: float = 0.3
+
+    # Promemoria: c_iniziale e c_min devono restare uguali nei default.
+
+
+@dataclass
+class StatoEpidemiologico:
+    """Valori dei compartimenti in un singolo istante."""
+
+    S: float
+    I: float
+    R: float
+    H: float = 0.0
+    D: float = 0.0
+
+
+@dataclass
+class RisultatoSimulazione:
+    """Traiettorie e log prodotti da una simulazione completa."""
+
+    S: np.ndarray
+    I: np.ndarray
+    R: np.ndarray
+    H: np.ndarray
+    D: np.ndarray
+    c_schedule: np.ndarray
+    x_bar_schedule: np.ndarray
+    x_star_schedule: np.ndarray
+    p_rischio_schedule: np.ndarray
+    log_ottimizzazione: list[dict]
 
 print("Librerie importate con successo.")
 
@@ -147,64 +113,15 @@ MAX_LOG_FLOAT = np.log(MAX_FLOAT)
 # 2. Parametri del modello (stessi di deterministic.py + nuovi per Stackelberg)
 # =============================================================================
 
-# Parametri epidemiologici (BASE)
-N        = 100_000     # Popolazione totale
-I_t0     = 10         # Infetti iniziali
-R_t0     = 0          # Guariti iniziali
-S_t0     = N - I_t0 - R_t0  # Suscettibili iniziali
-
-beta     = 0.3        # Tasso di trasmissione
-gamma    = 0.06       # Tasso di guarigione (valore vicino allo storico 0.05)
-
-# Coefficienti del costo epidemiologico giornaliero â€” RICALIBRAGO PER EVITARE OVERFLOW
-costo_infetto_giornaliero = 10.0  # c_i (ridotto da 1000 per evitare overflow)
-
-# Parametri di saturazione ospedaliera â€” RICALIBRAGI PER EVITARE OVERFLOW
-k_saturazione_ospedali = 100.0  # (ridotto da 50000 per evitare overflow)
-alpha_saturazione_ospedali = 6  # (ridotto da 6.0 per evitare overflow)
-capacita_ospedaliera_infetti = 150.0
-cap_argomento_exp_saturazione_default = 50.0
-
-# Parametri del compartimento ospedalizzati H_t
-H_t0_default = 0.0          # Stato iniziale compartimento ospedalizzati H.
-h_default = 0.04            # Quota dei nuovi infetti che richiede ospedalizzazione (branch I -> H).
-tau_IH_default = 8          # Ritardo fisso tra nuova infezione e ingresso in H. PER COVID 7-12 GIORNI
-tau_IR_default = 13         # Ritardo fisso guarigione autonoma (branch I -> R senza H). PER COVID 10-14 GIORNI
-tau_HR_default = 10         # Ritardo fisso guarigione dopo ospedalizzazione (branch H -> R). PER COVID  POTREBBE ESSERE MAGGIORE
-
-# Parametri del compartimento decessi D_t (flusso da ospedalizzati H_t)
-D_t0_default = 0.0          # Stato iniziale compartimento decessi cumulati D.
-# Quota di ospedalizzati che termina nel compartimento decessi D_t
-mu_H_default = 0.017        # Quota dei nuovi ospedalizzati che va verso D (branch H -> D).
-tau_HD_default = 7          # Ritardo fisso tra ingresso in H e decesso. PER COVID IN MOLTE COORTI È PIÙ VICINO A 8-14
-
 # Parametro di efficacia della policy (vecchio modello, mantenuto per retro-compatibilita)
 m_controllo = 2.0
 
-# Peso della penalizzazione quadratica del controllo
-lambda_reg_controllo_default = 14.0
-lambda_reg_controllo = lambda_reg_controllo_default
-
 # Parametri simulazione controllo periodico (MPC)
-intervallo_controllo_default = 80
-orizzonte_predizione_default = 80
-c_min_default = 0.05
-c_max_default = 200.0
-c_iniziale_default = c_min_default
-soglia_attivazione_controllo_default = 0.005
-fattore_isteresi_default = 0.3
 verbose_progress_default = True
 mostra_grafici_default = True
 
 # Parametri numerici
-num_grid_points_default = 401
 step_percent_progress_default = 5
-potenza_contatto_default = 1.0
-lambda_reg_controllo_cumulato_default = 0.0
-
-# Parametro ritardo reinfezione (R -> S): permanenza fissa in R
-considera_reinfezioni_default = True
-tau_IRS_default = 240.0     # Ritardo fisso immunita naturale: tempo tra ingresso in R e ritorno in S. PER OMICRON 90-180 GIORNI
 
 # Profilo di esecuzione: mantiene naming esplicito e scalabile
 profilo_prudente = "prudente"
@@ -242,28 +159,6 @@ fattori_raffinamento_cmax_default = [0.75, 0.9, 1.0, 1.1, 1.25]
 T        = 560        # Durata della simulazione
 t        = np.arange(0, T + 1)
 
-# ===== NUOVI PARAMETRI PER STACKELBERG (Cittadini) =====
-# Prescrizione sociale: x_bar(c_s)
-kappa_prescrizione_default = 0.05
-kappa_prescrizione = kappa_prescrizione_default
-target_socialita_al_massimo_controllo = 1.0 / (1.0 + kappa_prescrizione * c_max_default)
-
-# Rischio percepito
-rho_rischio_default = 1.5  # scala da I_t/N a rischio individuale
-rho_rischio = rho_rischio_default
-
-# Utilita cittadino (forma quadratica semplificata)
-eta_compliance_default = 12.0  # costo di deviazione dalla prescrizione (compliance)
-eta_compliance = eta_compliance_default
-lambda_rischio_quadratica_default = 1.0
-
-# Utilita cittadino (forma logaritmica pura): nessun termine quadratico di compliance
-a_logaritmica_default = 1.5
-epsilon_logaritmica_default = 1e-3
-lambda_rischio_logaritmica_default = 4.0
-rho_rischio_logaritmica_default = rho_rischio
-num_grid_logaritmica_default = 101
-
 # Calibrazione comportamentale utility logaritmica (coarse -> refine)
 T_scan_calibrazione_logaritmica_default = 240
 a_logaritmica_range_plausibile_default = (0.8, 2.4)
@@ -274,10 +169,114 @@ calibrazione_logaritmica_num_punti_refine_default = 5
 calibrazione_logaritmica_top_k_stage1_default = 4
 calibrazione_logaritmica_frazione_refine_default = 0.2
 
-# Numero riproduttivo di base
-R0 = beta / gamma
-print(f"Numero riproduttivo di base R0 = beta/gamma = {R0:.2f}")
-print(f"Condizioni iniziali: S_t0={S_t0}, I_t0={I_t0}, R_t0={R_t0}, N={N}")
+parametri_epidemiologici_default = ParametriEpidemiologici()
+parametri_costo_default = ParametriCosto()
+parametri_comportamentali_default = ParametriComportamentali()
+configurazione_controllo_default = ConfigurazioneControllo()
+
+
+def crea_stato_iniziale(N=parametri_epidemiologici_default.N, I=10.0, R=0.0):
+    """Costruisce lo stato iniziale garantendo S = N - I - R."""
+    if N <= 0 or I < 0 or R < 0 or I + R > N:
+        raise ValueError("Lo stato iniziale deve rispettare N > 0 e S >= 0.")
+    return StatoEpidemiologico(S=N - I - R, I=I, R=R)
+
+
+stato_iniziale_default = crea_stato_iniziale()
+target_socialita_al_massimo_controllo = (
+    1.0 / (1.0 + parametri_comportamentali_default.kappa_prescrizione
+           * configurazione_controllo_default.c_max)
+)
+
+print(
+    f"Condizioni iniziali: S_t0={stato_iniziale_default.S}, "
+    f"I_t0={stato_iniziale_default.I}, R_t0={stato_iniziale_default.R}, "
+    f"N={parametri_epidemiologici_default.N}"
+)
+
+
+def verifica_configurazione_modello():
+    """Verifica i vincoli interni dei default e delle configurazioni principali."""
+    parametri_epidemiologici = parametri_epidemiologici_default
+    configurazione_controllo = configurazione_controllo_default
+
+    assert parametri_epidemiologici.N > 0
+    assert 0.0 <= parametri_epidemiologici.h <= 1.0
+    assert 0.0 <= parametri_epidemiologici.mu_H <= 1.0
+    assert parametri_epidemiologici.tau_IH >= 0
+    assert parametri_epidemiologici.tau_IR >= 0
+    assert parametri_epidemiologici.tau_HR >= 0
+    assert parametri_epidemiologici.tau_HD >= 0
+    assert parametri_epidemiologici.tau_IRS >= 0
+
+    assert configurazione_controllo.c_min <= configurazione_controllo.c_max
+    # Promemoria: nei default c_iniziale e c_min devono restare uguali.
+    assert configurazione_controllo.c_iniziale == configurazione_controllo.c_min
+    assert configurazione_controllo.intervallo_controllo > 0
+    assert configurazione_controllo.orizzonte_predizione > 0
+    assert configurazione_controllo.num_grid_points >= 1
+    assert 0.0 <= configurazione_controllo.fattore_isteresi <= 1.0
+
+    griglia_controllo = costruisci_griglia_controllo(
+        configurazione_controllo.c_min,
+        configurazione_controllo.c_max,
+        configurazione_controllo.num_grid_points,
+    )
+    assert np.isclose(griglia_controllo[0], configurazione_controllo.c_min)
+    assert np.isclose(griglia_controllo[-1], configurazione_controllo.c_max)
+
+    socialita_senza_controllo = socialita_prescritta_da_governo(
+        configurazione_controllo.c_min,
+        parametri_comportamentali_default.kappa_prescrizione,
+    )
+    socialita_con_controllo = socialita_prescritta_da_governo(
+        configurazione_controllo.c_max,
+        parametri_comportamentali_default.kappa_prescrizione,
+    )
+    assert socialita_con_controllo <= socialita_senza_controllo
+
+    assert stato_iniziale_default.S >= 0
+    assert stato_iniziale_default.I >= 0
+    assert stato_iniziale_default.R >= 0
+    assert np.isclose(
+        stato_iniziale_default.S
+        + stato_iniziale_default.I
+        + stato_iniziale_default.R,
+        parametri_epidemiologici.N,
+    )
+
+
+def verifica_invarianti_simulazione(risultato, popolazione):
+    """Verifica non negativita, dimensioni e conservazione della popolazione."""
+    numero_giorni = len(risultato.c_schedule)
+    assert risultato.S.shape == (numero_giorni + 1,)
+    assert risultato.I.shape == (numero_giorni + 1,)
+    assert risultato.R.shape == (numero_giorni + 1,)
+    assert risultato.H.shape == (numero_giorni + 1,)
+    assert risultato.D.shape == (numero_giorni + 1,)
+
+    for compartimento in (risultato.S, risultato.I, risultato.R, risultato.H, risultato.D):
+        assert np.all(np.isfinite(compartimento))
+        assert np.all(compartimento >= 0.0)
+
+    totale_iniziale = risultato.S[0] + risultato.I[0] + risultato.R[0]
+    totale_finale = risultato.S[-1] + risultato.I[-1] + risultato.R[-1]
+    assert np.isclose(totale_iniziale, popolazione)
+    assert np.isclose(totale_finale, popolazione)
+
+
+def esegui_test_modello(giorni_test=2):
+    """Esegue i test rapidi del modello e restituisce il risultato di prova."""
+    verifica_configurazione_modello()
+    risultato = simula_sir_stackelberg_con_controllo_periodico(
+        T=giorni_test,
+        verbose_progress=False,
+    )
+    verifica_invarianti_simulazione(
+        risultato,
+        parametri_epidemiologici_default.N,
+    )
+    return risultato
 
 # =============================================================================
 # 3. Layer follower: comportamento dei cittadini
@@ -338,7 +337,7 @@ def socialita_prescritta_da_governo(c_s, kappa, tipo="logistica"):
         raise ValueError(f"Tipo prescrizione non riconosciuto: {tipo}")
 
 
-def rischio_percepito(I_t, N, rho_rischio=rho_rischio_default):
+def rischio_percepito(I_t, N, rho_rischio=parametri_comportamentali_default.rho_rischio):
     """
     Trasforma il numero di infetti in rischio percepito dal cittadino.
     
@@ -366,7 +365,7 @@ def best_response_cittadino_quadratica(
     x_bar,
     p_t,
     eta_compliance,
-    lambda_rischio=lambda_rischio_quadratica_default,
+    lambda_rischio=parametri_comportamentali_default.lambda_rischio_quadratica,
 ):
     """
     Best response del cittadino per utility quadratica semplificata:
@@ -392,7 +391,7 @@ def best_response_cittadino_logaritmica(
     epsilon,
     lambda_rischio,
     eta_compliance,
-    num_grid=num_grid_logaritmica_default,
+    num_grid=parametri_comportamentali_default.num_grid_logaritmica,
 ):
     """
     Best response del cittadino per utility logaritmica con compliance.
@@ -416,7 +415,7 @@ def best_response_cittadino_logaritmica(
     return float(griglia[idx_best])
 
 
-def fattore_contatto_da_socialita(x_t, potenza=potenza_contatto_default):
+def fattore_contatto_da_socialita(x_t, potenza=parametri_epidemiologici_default.potenza_contatto):
     """
     Trasforma socialita effettiva in moltiplicatore del termine di infezione.
     
@@ -459,6 +458,7 @@ def fattore_contatto_da_socialita(x_t, potenza=potenza_contatto_default):
 # -----------------------------------------------------------------------------
 # Queste utility sono trasversali: non definiscono comportamento economico, ma
 # supportano stabilita numerica, progress logging e costruzione griglie.
+# Invocata durante l'inizializzazione del modulo per configurare i flag default.
 def configura_flag_scansioni(profilo_esecuzione):
     """
     Restituisce la configurazione dei flag di scansione in base al profilo.
@@ -517,12 +517,6 @@ def somma_sicura(valori):
     return float(totale)
 
 
-def overload_ospedaliero(H_t, capacita_ospedaliera):
-    """Ritorna pressione ospedaliera normalizzata oltre soglia di capacita."""
-    capacita_effettiva = max(float(capacita_ospedaliera), 1e-12)
-    return max(0.0, (float(H_t) - capacita_effettiva) / capacita_effettiva)
-
-
 def costruisci_griglia_controllo(c_min, c_max, num_punti):
     """Usa una griglia logaritmica quando i bound coprono molti ordini di grandezza."""
     if num_punti < 2:
@@ -553,13 +547,14 @@ def calcola_costo_epidemiologico_istantaneo(
     k_saturazione_ospedali,
     alpha_saturazione_ospedali,
     H_t,
-    cap_argomento_exp_saturazione=cap_argomento_exp_saturazione_default,
+    cap_argomento_exp_saturazione=parametri_costo_default.cap_argomento_exp_saturazione,
+    capacita_ospedaliera_infetti=parametri_costo_default.capacita_ospedaliera_infetti,
 ):
     """Costo epidemiologico istantaneo."""
     # PROMEMORIA TESI: quando verra introdotto il compartimento decessi D,
     # aggiungere qui un termine dedicato (es. costo_decessi_giornaliero * delta_D_t)
     # nella loss istantanea, evitando doppio conteggio sui cumulati.
-    _ = S_t
+    _ = S_t 
     pressione_ospedaliera = H_t
     capacita_effettiva = max(float(capacita_ospedaliera_infetti), 1e-12)
     rapporto_occupazione_t = max(0.0, float(pressione_ospedaliera) / capacita_effettiva)
@@ -579,7 +574,8 @@ def calcola_costo_epidemiologico_cumulato(
     alpha_saturazione_ospedali,
     t0,
     giorno_corrente,
-    cap_argomento_exp_saturazione=cap_argomento_exp_saturazione_default,
+    cap_argomento_exp_saturazione=parametri_costo_default.cap_argomento_exp_saturazione,
+    capacita_ospedaliera_infetti=parametri_costo_default.capacita_ospedaliera_infetti,
 ):
     """Costo epidemiologico cumulato tra t0 e giorno_corrente."""
     if t0 < 0 or giorno_corrente < t0:
@@ -598,6 +594,7 @@ def calcola_costo_epidemiologico_cumulato(
             alpha_saturazione_ospedali,
             H_t=H[giorno],
             cap_argomento_exp_saturazione=cap_argomento_exp_saturazione,
+            capacita_ospedaliera_infetti=capacita_ospedaliera_infetti,
         )
         for giorno in range(t0, giorno_corrente + 1)
     ]
@@ -612,7 +609,8 @@ def calcola_traiettoria_costo_epidemiologico_istantaneo(
     costo_infetto_giornaliero,
     k_saturazione_ospedali,
     alpha_saturazione_ospedali,
-    cap_argomento_exp_saturazione=cap_argomento_exp_saturazione_default,
+    cap_argomento_exp_saturazione=parametri_costo_default.cap_argomento_exp_saturazione,
+    capacita_ospedaliera_infetti=parametri_costo_default.capacita_ospedaliera_infetti,
 ):
     """Ritorna il costo epidemiologico istantaneo giorno per giorno."""
     if len(S) != len(I):
@@ -629,6 +627,7 @@ def calcola_traiettoria_costo_epidemiologico_istantaneo(
             alpha_saturazione_ospedali,
             H_t=H[giorno],
             cap_argomento_exp_saturazione=cap_argomento_exp_saturazione,
+            capacita_ospedaliera_infetti=capacita_ospedaliera_infetti,
         )
         for giorno in range(len(S))
     ], dtype=float)
@@ -645,8 +644,9 @@ def calcola_costo_epidemiologico_cumulato_con_controllo_variabile(
     alpha_saturazione_ospedali,
     t0,
     giorno_corrente,
-    lambda_reg_controllo=lambda_reg_controllo_cumulato_default,
-    cap_argomento_exp_saturazione=cap_argomento_exp_saturazione_default,
+    lambda_reg_controllo=parametri_costo_default.lambda_reg_controllo_cumulato,
+    cap_argomento_exp_saturazione=parametri_costo_default.cap_argomento_exp_saturazione,
+    capacita_ospedaliera_infetti=parametri_costo_default.capacita_ospedaliera_infetti,
 ):
     """Costo cumulato con c_s variabile nel tempo."""
     if t0 < 0 or giorno_corrente < t0:
@@ -654,7 +654,7 @@ def calcola_costo_epidemiologico_cumulato_con_controllo_variabile(
     if giorno_corrente >= len(S) or giorno_corrente >= len(I):
         raise ValueError("giorno_corrente eccede le traiettorie.")
     if len(c_schedule) == 0:
-        raise ValueError("c_schedule non puÃ² essere vuoto.")
+        raise ValueError("c_schedule non puo essere vuoto.")
     if len(H) != len(S):
         raise ValueError("La traiettoria H deve avere la stessa lunghezza di S.")
 
@@ -668,6 +668,7 @@ def calcola_costo_epidemiologico_cumulato_con_controllo_variabile(
                 alpha_saturazione_ospedali,
                 H_t=H[giorno],
                 cap_argomento_exp_saturazione=cap_argomento_exp_saturazione,
+                capacita_ospedaliera_infetti=capacita_ospedaliera_infetti,
             )
             + lambda_reg_controllo * c_schedule[min(giorno, len(c_schedule) - 1)] ** 2
         )
@@ -687,25 +688,87 @@ def calcola_costo_epidemiologico_cumulato_con_controllo_variabile(
 # 5A) Simulazione e costo su finestra di predizione
 # -----------------------------------------------------------------------------
 
+def aggiorna_stato_epidemiologico(
+    S_t, I_t, H_t, R_t, D_t,
+    socialita_effettiva, beta, N, potenza_contatto,
+    nuovi_infetti_hist, nuovi_ospedalizzati_hist, ingressi_in_R_hist,
+    t_idx,
+    h_eff, tau_ih_eff, tau_ir_eff, tau_hr_eff, tau_hd_eff, mu_H_eff, tau_rs_eff,
+):
+    """
+    Calcola i flussi epidemiologici di un singolo passo temporale e restituisce
+    lo stato dei compartimenti al passo successivo.
+
+    Aggiorna in place gli array storici (nuovi_infetti_hist, nuovi_ospedalizzati_hist,
+    ingressi_in_R_hist) in posizione t_idx, necessari per gestire i ritardi (tau_*).
+
+    Ritorna
+    -------
+    S_next, I_next, H_next, R_next, D_next : stato al passo t_idx + 1
+    """
+    fattore_contatto = fattore_contatto_da_socialita(
+        socialita_effettiva, potenza=potenza_contatto
+    )
+    nuovi_infetti = fattore_contatto * beta * S_t * I_t / N
+    nuovi_infetti_hist[t_idx] = nuovi_infetti
+
+    if t_idx >= tau_ih_eff:
+        new_hospitalizations = h_eff * nuovi_infetti_hist[t_idx - tau_ih_eff]
+    else:
+        new_hospitalizations = 0.0
+    nuovi_ospedalizzati_hist[t_idx] = new_hospitalizations
+
+    if t_idx >= tau_ir_eff:
+        new_recoveries_non_h = (1.0 - h_eff) * nuovi_infetti_hist[t_idx - tau_ir_eff]
+    else:
+        new_recoveries_non_h = 0.0
+
+    if t_idx >= tau_hr_eff:
+        new_recoveries_h = (1.0 - mu_H_eff) * nuovi_ospedalizzati_hist[t_idx - tau_hr_eff]
+    else:
+        new_recoveries_h = 0.0
+
+    if t_idx >= tau_hd_eff:
+        new_deaths_h = mu_H_eff * nuovi_ospedalizzati_hist[t_idx - tau_hd_eff]
+    else:
+        new_deaths_h = 0.0
+
+    ingressi_in_R = new_recoveries_non_h + new_recoveries_h
+    ingressi_in_R_hist[t_idx] = ingressi_in_R
+    if tau_rs_eff >= 0 and t_idx >= tau_rs_eff:
+        new_waning_immunity = ingressi_in_R_hist[t_idx - tau_rs_eff]
+    else:
+        new_waning_immunity = 0.0
+
+    S_next = S_t - nuovi_infetti + new_waning_immunity
+    I_next = max(0.0, I_t + nuovi_infetti - new_hospitalizations - new_recoveries_non_h)
+    H_next = max(0.0, H_t + new_hospitalizations - new_recoveries_h - new_deaths_h)
+    R_next = max(0.0, R_t + new_recoveries_non_h + new_recoveries_h - new_waning_immunity)
+    D_next = max(0.0, D_t + new_deaths_h)
+
+    return S_next, I_next, H_next, R_next, D_next
+
+
 def simula_finestra_predizione_stackelberg(
-    S_init, I_init, R_init, N, beta, gamma,
+    S_init, I_init, R_init, N, beta,
     orizzonte, c_s,
     kappa_prescrizione, rho_rischio, eta_compliance,
-    a_logaritmica=a_logaritmica_default,
-    epsilon_logaritmica=epsilon_logaritmica_default,
-    lambda_rischio_logaritmica=lambda_rischio_logaritmica_default,
-    num_grid_logaritmica=num_grid_logaritmica_default,
-    h=h_default,
-    tau_IH=tau_IH_default,
-    tau_IR=tau_IR_default,
-    tau_HR=tau_HR_default,
-    mu_H=mu_H_default,
-    tau_HD=tau_HD_default,
-    H_init=H_t0_default,
-    D_init=D_t0_default,
+    a_logaritmica=parametri_comportamentali_default.a_logaritmica,
+    epsilon_logaritmica=parametri_comportamentali_default.epsilon_logaritmica,
+    lambda_rischio_logaritmica=parametri_comportamentali_default.lambda_rischio_logaritmica,
+    num_grid_logaritmica=parametri_comportamentali_default.num_grid_logaritmica,
+    h=parametri_epidemiologici_default.h,
+    tau_IH=parametri_epidemiologici_default.tau_IH,
+    tau_IR=parametri_epidemiologici_default.tau_IR,
+    tau_HR=parametri_epidemiologici_default.tau_HR,
+    mu_H=parametri_epidemiologici_default.mu_H,
+    tau_HD=parametri_epidemiologici_default.tau_HD,
+    H_init=stato_iniziale_default.H,
+    D_init=stato_iniziale_default.D,
     tipo_best_response="quadratica",
-    considera_reinfezioni=considera_reinfezioni_default,
-    tau_IRS=tau_IRS_default,
+    considera_reinfezioni=parametri_epidemiologici_default.considera_reinfezioni,
+    tau_IRS=parametri_epidemiologici_default.tau_IRS,
+    potenza_contatto=parametri_epidemiologici_default.potenza_contatto,
 ):
     """
     Simula una finestra di predizione con decisione cittadino (Stackelberg).
@@ -718,7 +781,7 @@ def simula_finestra_predizione_stackelberg(
     ---------
     S_init, I_init, R_init : condizioni iniziali
     N : popolazione
-    beta, gamma : parametri epidemiologici
+    beta : tasso di trasmissione
     orizzonte : lunghezza finestra
     c_s : spesa pubblica (scelta governo, costante nella finestra)
     kappa_prescrizione : sensibilita prescrizione a c_s
@@ -765,94 +828,77 @@ def simula_finestra_predizione_stackelberg(
     else:
         tau_rs_eff = -1
 
-    x_bar = socialita_prescritta_da_governo(c_s, kappa_prescrizione, tipo="logistica")
-    x_bar_pred[0] = x_bar
+    socialita_prescritta = socialita_prescritta_da_governo(
+        c_s, kappa_prescrizione, tipo="logistica"
+    )
+    x_bar_pred[0] = socialita_prescritta
     
     for k in range(orizzonte):
-        p_k = rischio_percepito(I_pred[k] + H_pred[k], N, rho_rischio)
+        rischio_percepito_corrente = rischio_percepito(
+            I_pred[k] + H_pred[k], N, rho_rischio
+        )
 
         if tipo_best_response == "quadratica":
-            x_star = best_response_cittadino_quadratica(
-                x_bar, p_k, eta_compliance,
+            socialita_effettiva = best_response_cittadino_quadratica(
+                socialita_prescritta,
+                rischio_percepito_corrente,
+                eta_compliance,
             )
         elif tipo_best_response == "logaritmica":
-            x_star = best_response_cittadino_logaritmica(
-                x_bar, p_k, a_logaritmica, epsilon_logaritmica,
-                lambda_rischio_logaritmica, eta_compliance, num_grid=num_grid_logaritmica,
+            socialita_effettiva = best_response_cittadino_logaritmica(
+                socialita_prescritta,
+                rischio_percepito_corrente,
+                a_logaritmica,
+                epsilon_logaritmica,
+                lambda_rischio_logaritmica,
+                eta_compliance,
+                num_grid=num_grid_logaritmica,
             )
         else:
             raise ValueError(f"tipo_best_response non supportato: {tipo_best_response}")
         
-        x_star_pred[k] = x_star
+        x_star_pred[k] = socialita_effettiva
+
+        S_pred[k + 1], I_pred[k + 1], H_pred[k + 1], R_pred[k + 1], D_pred[k + 1] = aggiorna_stato_epidemiologico(
+            S_pred[k], I_pred[k], H_pred[k], R_pred[k], D_pred[k],
+            socialita_effettiva, beta, N, potenza_contatto,
+            nuovi_infetti_hist, nuovi_ospedalizzati_hist, ingressi_in_R_hist,
+            k,
+            h_eff, tau_ih_eff, tau_ir_eff, tau_hr_eff, tau_hd_eff, mu_H_eff, tau_rs_eff,
+        )
         
-        fattore = fattore_contatto_da_socialita(x_star, potenza=potenza_contatto_default)
-        new_infections = fattore * beta * S_pred[k] * I_pred[k] / N
-        nuovi_infetti_hist[k] = new_infections
-
-        if k >= tau_ih_eff:
-            new_hospitalizations = h_eff * nuovi_infetti_hist[k - tau_ih_eff]
-        else:
-            new_hospitalizations = 0.0
-        nuovi_ospedalizzati_hist[k] = new_hospitalizations
-
-        if k >= tau_ir_eff:
-            new_recoveries_non_h = (1.0 - h_eff) * nuovi_infetti_hist[k - tau_ir_eff]
-        else:
-            new_recoveries_non_h = 0.0
-
-        if k >= tau_hr_eff:
-            new_recoveries_h = (1.0 - mu_H_eff) * nuovi_ospedalizzati_hist[k - tau_hr_eff]
-        else:
-            new_recoveries_h = 0.0
-
-        if k >= tau_hd_eff:
-            new_deaths_h = mu_H_eff * nuovi_ospedalizzati_hist[k - tau_hd_eff]
-        else:
-            new_deaths_h = 0.0
-
-        ingressi_in_R = new_recoveries_non_h + new_recoveries_h
-        ingressi_in_R_hist[k] = ingressi_in_R
-        if tau_rs_eff >= 0 and k >= tau_rs_eff:
-            new_waning_immunity = ingressi_in_R_hist[k - tau_rs_eff]
-        else:
-            new_waning_immunity = 0.0
-        
-        S_pred[k + 1] = S_pred[k] - new_infections + new_waning_immunity
-        I_pred[k + 1] = max(0.0, I_pred[k] + new_infections - new_hospitalizations - new_recoveries_non_h)
-        H_pred[k + 1] = max(0.0, H_pred[k] + new_hospitalizations - new_recoveries_h - new_deaths_h)
-        R_pred[k + 1] = max(0.0, R_pred[k] + new_recoveries_non_h + new_recoveries_h - new_waning_immunity)
-        D_pred[k + 1] = max(0.0, D_pred[k] + new_deaths_h)
-        
-        x_bar_pred[k + 1] = x_bar
-        x_star_pred[k + 1] = x_star
+        x_bar_pred[k + 1] = socialita_prescritta
+        x_star_pred[k + 1] = socialita_effettiva
     
     return S_pred, I_pred, R_pred, H_pred, D_pred, x_bar_pred, x_star_pred
 
 
 def costo_previsto_su_finestra_stackelberg(
-    S_init, I_init, R_init, N, beta, gamma,
+    S_init, I_init, R_init, N, beta,
     orizzonte, costo_infetto_giornaliero,
     k_saturazione_ospedali, alpha_saturazione_ospedali,
     c_s, kappa_prescrizione,
     rho_rischio,
     eta_compliance,
-    a_logaritmica=a_logaritmica_default,
-    epsilon_logaritmica=epsilon_logaritmica_default,
-    lambda_rischio_logaritmica=lambda_rischio_logaritmica_default,
-    num_grid_logaritmica=num_grid_logaritmica_default,
-    h=h_default,
-    tau_IH=tau_IH_default,
-    tau_IR=tau_IR_default,
-    tau_HR=tau_HR_default,
-    mu_H=mu_H_default,
-    tau_HD=tau_HD_default,
-    H_init=H_t0_default,
-    D_init=D_t0_default,
-    cap_argomento_exp_saturazione=cap_argomento_exp_saturazione_default,
-    lambda_reg_controllo=lambda_reg_controllo_default,
+    a_logaritmica=parametri_comportamentali_default.a_logaritmica,
+    epsilon_logaritmica=parametri_comportamentali_default.epsilon_logaritmica,
+    lambda_rischio_logaritmica=parametri_comportamentali_default.lambda_rischio_logaritmica,
+    num_grid_logaritmica=parametri_comportamentali_default.num_grid_logaritmica,
+    h=parametri_epidemiologici_default.h,
+    tau_IH=parametri_epidemiologici_default.tau_IH,
+    tau_IR=parametri_epidemiologici_default.tau_IR,
+    tau_HR=parametri_epidemiologici_default.tau_HR,
+    mu_H=parametri_epidemiologici_default.mu_H,
+    tau_HD=parametri_epidemiologici_default.tau_HD,
+    H_init=stato_iniziale_default.H,
+    D_init=stato_iniziale_default.D,
+    cap_argomento_exp_saturazione=parametri_costo_default.cap_argomento_exp_saturazione,
+    capacita_ospedaliera_infetti=parametri_costo_default.capacita_ospedaliera_infetti,
+    lambda_reg_controllo=parametri_costo_default.lambda_reg_controllo,
     tipo_best_response="quadratica",
-    considera_reinfezioni=considera_reinfezioni_default,
-    tau_IRS=tau_IRS_default,
+    considera_reinfezioni=parametri_epidemiologici_default.considera_reinfezioni,
+    tau_IRS=parametri_epidemiologici_default.tau_IRS,
+    potenza_contatto=parametri_epidemiologici_default.potenza_contatto,
 ):
     """
     Calcola il costo previsto su una finestra considerando la best response cittadino.
@@ -872,7 +918,7 @@ def costo_previsto_su_finestra_stackelberg(
         c_s -> x_bar(c_s) -> x_t^* -> new_infections -> I_t
     """
     S_pred, I_pred, _, H_pred, _, _, _ = simula_finestra_predizione_stackelberg(
-        S_init, I_init, R_init, N, beta, gamma,
+        S_init, I_init, R_init, N, beta,
         orizzonte, c_s,
         kappa_prescrizione,
         rho_rischio, eta_compliance,
@@ -889,6 +935,7 @@ def costo_previsto_su_finestra_stackelberg(
         tipo_best_response,
         considera_reinfezioni,
         tau_IRS,
+        potenza_contatto,
     )
     
     costo_epidemico = calcola_costo_epidemiologico_cumulato(
@@ -896,6 +943,7 @@ def costo_previsto_su_finestra_stackelberg(
         costo_infetto_giornaliero, k_saturazione_ospedali, alpha_saturazione_ospedali,
         t0=0, giorno_corrente=orizzonte,
         cap_argomento_exp_saturazione=cap_argomento_exp_saturazione,
+        capacita_ospedaliera_infetti=capacita_ospedaliera_infetti,
     )
     
     costo_controllo = lambda_reg_controllo * c_s ** 2 * (orizzonte + 1)
@@ -903,28 +951,31 @@ def costo_previsto_su_finestra_stackelberg(
 
 
 def ottimizza_c_s_su_finestra_stackelberg(
-    S_init, I_init, R_init, N, beta, gamma,
+    S_init, I_init, R_init, N, beta,
     orizzonte, costo_infetto_giornaliero, k_saturazione_ospedali, alpha_saturazione_ospedali,
     c_iniziale, c_min, c_max,
     kappa_prescrizione, rho_rischio,
     eta_compliance,
-    a_logaritmica=a_logaritmica_default,
-    epsilon_logaritmica=epsilon_logaritmica_default,
-    lambda_rischio_logaritmica=lambda_rischio_logaritmica_default,
-    num_grid_logaritmica=num_grid_logaritmica_default,
-    h=h_default,
-    tau_IH=tau_IH_default,
-    tau_IR=tau_IR_default,
-    tau_HR=tau_HR_default,
-    mu_H=mu_H_default,
-    tau_HD=tau_HD_default,
-    H_init=H_t0_default,
-    D_init=D_t0_default,
-    cap_argomento_exp_saturazione=cap_argomento_exp_saturazione_default,
-    lambda_reg_controllo=lambda_reg_controllo_default,
+    a_logaritmica=parametri_comportamentali_default.a_logaritmica,
+    epsilon_logaritmica=parametri_comportamentali_default.epsilon_logaritmica,
+    lambda_rischio_logaritmica=parametri_comportamentali_default.lambda_rischio_logaritmica,
+    num_grid_logaritmica=parametri_comportamentali_default.num_grid_logaritmica,
+    h=parametri_epidemiologici_default.h,
+    tau_IH=parametri_epidemiologici_default.tau_IH,
+    tau_IR=parametri_epidemiologici_default.tau_IR,
+    tau_HR=parametri_epidemiologici_default.tau_HR,
+    mu_H=parametri_epidemiologici_default.mu_H,
+    tau_HD=parametri_epidemiologici_default.tau_HD,
+    H_init=stato_iniziale_default.H,
+    D_init=stato_iniziale_default.D,
+    cap_argomento_exp_saturazione=parametri_costo_default.cap_argomento_exp_saturazione,
+    capacita_ospedaliera_infetti=parametri_costo_default.capacita_ospedaliera_infetti,
+    lambda_reg_controllo=parametri_costo_default.lambda_reg_controllo,
     tipo_best_response="quadratica",
-    considera_reinfezioni=considera_reinfezioni_default,
-    tau_IRS=tau_IRS_default,
+    considera_reinfezioni=parametri_epidemiologici_default.considera_reinfezioni,
+    tau_IRS=parametri_epidemiologici_default.tau_IRS,
+    potenza_contatto=parametri_epidemiologici_default.potenza_contatto,
+    num_grid_points=configurazione_controllo_default.num_grid_points,
 ):
     """
     Ottimizza c_s su una finestra con grid search, considerando la reazione cittadino.
@@ -940,23 +991,24 @@ def ottimizza_c_s_su_finestra_stackelberg(
     """
     c_iniziale_clip = float(np.clip(c_iniziale, c_min, c_max))
     J_iniziale = costo_previsto_su_finestra_stackelberg(
-        S_init, I_init, R_init, N, beta, gamma, orizzonte,
+        S_init, I_init, R_init, N, beta, orizzonte,
         costo_infetto_giornaliero, k_saturazione_ospedali, alpha_saturazione_ospedali,
         c_iniziale_clip, kappa_prescrizione, rho_rischio,
         eta_compliance, a_logaritmica, epsilon_logaritmica, lambda_rischio_logaritmica, num_grid_logaritmica,
         h, tau_IH, tau_IR, tau_HR,
         mu_H, tau_HD,
-        H_init, D_init, cap_argomento_exp_saturazione, lambda_reg_controllo,
+        H_init, D_init, cap_argomento_exp_saturazione,
+        capacita_ospedaliera_infetti, lambda_reg_controllo,
         tipo_best_response,
         considera_reinfezioni,
         tau_IRS,
+        potenza_contatto,
     )
     
-    num_grid_points = num_grid_points_default
     griglia_c = costruisci_griglia_controllo(c_min, c_max, num_grid_points)
     valori_J = np.array([
         costo_previsto_su_finestra_stackelberg(
-            S_init, I_init, R_init, N, beta, gamma, orizzonte,
+            S_init, I_init, R_init, N, beta, orizzonte,
             costo_infetto_giornaliero, k_saturazione_ospedali, alpha_saturazione_ospedali,
             c_val, kappa_prescrizione, rho_rischio,
             eta_compliance, 
@@ -971,10 +1023,12 @@ def ottimizza_c_s_su_finestra_stackelberg(
             H_init,
             D_init,
             cap_argomento_exp_saturazione,
+            capacita_ospedaliera_infetti,
             lambda_reg_controllo,
             tipo_best_response,
             considera_reinfezioni,
             tau_IRS,
+            potenza_contatto,
         )
         for c_val in griglia_c
     ])
@@ -1015,35 +1069,13 @@ def ottimizza_c_s_su_finestra_stackelberg(
 # -----------------------------------------------------------------------------
 # 5B) Simulazione completa con controllo periodico (MPC)
 # -----------------------------------------------------------------------------
-def simula_sir_stackelberg_con_controllo_periodico(
-    S_t0, I_t0, R_t0, N, beta, gamma, T,
-    costo_infetto_giornaliero, k_saturazione_ospedali, alpha_saturazione_ospedali,
-    c_iniziale,
-    intervallo_controllo=intervallo_controllo_default,
-    orizzonte_predizione=orizzonte_predizione_default,
-    c_min=c_min_default, c_max=c_max_default,
-    soglia_attivazione_controllo=soglia_attivazione_controllo_default,
-    fattore_isteresi=fattore_isteresi_default,
-    lambda_reg_controllo=lambda_reg_controllo_default,
-    kappa_prescrizione=kappa_prescrizione_default,
-    rho_rischio=rho_rischio_default,
-    eta_compliance=eta_compliance_default,
-    a_logaritmica=a_logaritmica_default,
-    epsilon_logaritmica=epsilon_logaritmica_default,
-    lambda_rischio_logaritmica=lambda_rischio_logaritmica_default,
-    num_grid_logaritmica=num_grid_logaritmica_default,
-    h=h_default,
-    tau_IH=tau_IH_default,
-    tau_IR=tau_IR_default,
-    tau_HR=tau_HR_default,
-    mu_H=mu_H_default,
-    tau_HD=tau_HD_default,
-    H_init=H_t0_default,
-    D_init=D_t0_default,
-    cap_argomento_exp_saturazione=cap_argomento_exp_saturazione_default,
-    tipo_best_response="quadratica",
-    considera_reinfezioni=considera_reinfezioni_default,
-    tau_IRS=tau_IRS_default,
+def _simula_sir_stackelberg_con_parametri(
+    stato_iniziale,
+    parametri_epidemiologici,
+    parametri_costo,
+    parametri_comportamentali,
+    configurazione_controllo,
+    T,
     verbose_progress=verbose_progress_default,
 ):
     """
@@ -1057,6 +1089,46 @@ def simula_sir_stackelberg_con_controllo_periodico(
     Se considera_reinfezioni=True, il modello passa a una dinamica SIRS con
     flusso R -> S parametrizzato da tau_IRS.
     """
+    S_t0, I_t0, R_t0 = stato_iniziale.S, stato_iniziale.I, stato_iniziale.R
+    H_init, D_init = stato_iniziale.H, stato_iniziale.D
+
+    N = parametri_epidemiologici.N
+    beta = parametri_epidemiologici.beta
+    h = parametri_epidemiologici.h
+    tau_IH = parametri_epidemiologici.tau_IH
+    tau_IR = parametri_epidemiologici.tau_IR
+    tau_HR = parametri_epidemiologici.tau_HR
+    mu_H = parametri_epidemiologici.mu_H
+    tau_HD = parametri_epidemiologici.tau_HD
+    considera_reinfezioni = parametri_epidemiologici.considera_reinfezioni
+    tau_IRS = parametri_epidemiologici.tau_IRS
+    potenza_contatto = parametri_epidemiologici.potenza_contatto
+
+    costo_infetto_giornaliero = parametri_costo.costo_infetto_giornaliero
+    k_saturazione_ospedali = parametri_costo.k_saturazione_ospedali
+    alpha_saturazione_ospedali = parametri_costo.alpha_saturazione_ospedali
+    cap_argomento_exp_saturazione = parametri_costo.cap_argomento_exp_saturazione
+    capacita_ospedaliera_infetti = parametri_costo.capacita_ospedaliera_infetti
+    lambda_reg_controllo = parametri_costo.lambda_reg_controllo
+
+    c_iniziale = configurazione_controllo.c_iniziale
+    intervallo_controllo = configurazione_controllo.intervallo_controllo
+    orizzonte_predizione = configurazione_controllo.orizzonte_predizione
+    c_min = configurazione_controllo.c_min
+    c_max = configurazione_controllo.c_max
+    soglia_attivazione_controllo = configurazione_controllo.soglia_attivazione_controllo
+    fattore_isteresi = configurazione_controllo.fattore_isteresi
+    num_grid_points = configurazione_controllo.num_grid_points
+
+    kappa_prescrizione = parametri_comportamentali.kappa_prescrizione
+    rho_rischio = parametri_comportamentali.rho_rischio
+    eta_compliance = parametri_comportamentali.eta_compliance
+    a_logaritmica = parametri_comportamentali.a_logaritmica
+    epsilon_logaritmica = parametri_comportamentali.epsilon_logaritmica
+    lambda_rischio_logaritmica = parametri_comportamentali.lambda_rischio_logaritmica
+    num_grid_logaritmica = parametri_comportamentali.num_grid_logaritmica
+    tipo_best_response = parametri_comportamentali.tipo_best_response
+
     S = np.zeros(T + 1)
     I = np.zeros(T + 1)
     R = np.zeros(T + 1)
@@ -1079,11 +1151,11 @@ def simula_sir_stackelberg_con_controllo_periodico(
     c_guess = float(np.clip(c_iniziale, c_min, c_max))
     ultimo_checkpoint_stampato = -1                             # Per evitare di stampare troppo spesso, usiamo un checkpoint basato su percentuale di completamento.
     controllo_attivo = False                                    # Stato del controllo (attivo o no) basato sulla soglia di infetti.
-    prossimo_giorno_ottimizzazione = None                       # Giorno in cui il governo eseguirÃ  la prossima ottimizzazione (se controllo attivo).
+    prossimo_giorno_ottimizzazione = None                       # Giorno in cui il governo eseguira la prossima ottimizzazione (se controllo attivo).
     c_applicato = c_min                                         # c_s effettivamente applicato oggi (inizialmente nessun controllo).  
     soglia_infetti_assoluta = soglia_attivazione_controllo * N  # Soglia in termini di numero assoluto di infetti per attivare il controllo.
     soglia_bassa = soglia_infetti_assoluta * fattore_isteresi   # Soglia bassa per disattivare il controllo, creando un'isteresi per evitare on-off frequenti.
-    h_eff = float(np.clip(h, 0.0, 1.0))        # Efficienza ospedalizzazione, clippata per stabilitÃ  numerica.
+    h_eff = float(np.clip(h, 0.0, 1.0))        # Efficienza ospedalizzazione, clippata per stabilita numerica.
     tau_ih_eff = int(max(0, tau_IH))               # Ritardo tra infezione e ospedalizzazione.
     tau_ir_eff = int(max(0, tau_IR))   # Ritardo guarigione non ospedalizzati.
     tau_hr_eff = int(max(0, tau_HR))       # Ritardo guarigione ospedalizzati.
@@ -1121,7 +1193,7 @@ def simula_sir_stackelberg_con_controllo_periodico(
             
             # !!!Ottimizza c_s sulla finestra di predizione considerando la best response dei cittadini
             c_ottimo, info = ottimizza_c_s_su_finestra_stackelberg(
-                S[giorno], I[giorno],  R[giorno], N, beta, gamma,
+                S[giorno], I[giorno],  R[giorno], N, beta,
                 orizzonte_ottimizzazione, costo_infetto_giornaliero,
                 k_saturazione_ospedali, alpha_saturazione_ospedali,
                 c_guess, c_min, c_max,
@@ -1131,10 +1203,13 @@ def simula_sir_stackelberg_con_controllo_periodico(
                 h_eff, tau_ih_eff, tau_ir_eff, tau_hr_eff, mu_H_eff, tau_hd_eff,
                 H[giorno], D[giorno],
                 cap_argomento_exp_saturazione,
+                capacita_ospedaliera_infetti,
                 lambda_reg_controllo,
                 tipo_best_response,
                 considera_reinfezioni,
                 tau_IRS,
+                potenza_contatto,
+                num_grid_points,
             )
             
             c_applicato = c_ottimo
@@ -1149,61 +1224,42 @@ def simula_sir_stackelberg_con_controllo_periodico(
             c_applicato = c_min
         
         # Decisione cittadino e evoluzione dinamica
-        x_bar = socialita_prescritta_da_governo(c_applicato, kappa_prescrizione, tipo="logistica")
-        p_t = rischio_percepito(infetti_attivi, N, rho_rischio)
+        socialita_prescritta = socialita_prescritta_da_governo(
+            c_applicato, kappa_prescrizione, tipo="logistica"
+        )
+        rischio_percepito_corrente = rischio_percepito(
+            infetti_attivi, N, rho_rischio
+        )
 
         if tipo_best_response == "quadratica":
-            x_star = best_response_cittadino_quadratica(
-                x_bar, p_t, eta_compliance,
+            socialita_effettiva = best_response_cittadino_quadratica(
+                socialita_prescritta,
+                rischio_percepito_corrente,
+                eta_compliance,
             )
         else:
-            x_star = best_response_cittadino_logaritmica(
-                x_bar, p_t, a_logaritmica, epsilon_logaritmica,
-                lambda_rischio_logaritmica, eta_compliance, num_grid=num_grid_logaritmica,
+            socialita_effettiva = best_response_cittadino_logaritmica(
+                socialita_prescritta,
+                rischio_percepito_corrente,
+                a_logaritmica,
+                epsilon_logaritmica,
+                lambda_rischio_logaritmica,
+                eta_compliance,
+                num_grid=num_grid_logaritmica,
             )
-        # La socialita effettiva x_star influenza il numero di nuovi infetti tramite il fattore di contatto.
-        fattore = fattore_contatto_da_socialita(x_star, potenza=potenza_contatto_default)
-        new_infections = fattore * beta * S[giorno] * I[giorno] / N
-        nuovi_infetti_hist[giorno] = new_infections
-
-        if giorno >= tau_ih_eff:
-            new_hospitalizations = h_eff * nuovi_infetti_hist[giorno - tau_ih_eff]
-        else:
-            new_hospitalizations = 0.0
-        nuovi_ospedalizzati_hist[giorno] = new_hospitalizations
-
-        if giorno >= tau_ir_eff:
-            new_recoveries_non_h = (1.0 - h_eff) * nuovi_infetti_hist[giorno - tau_ir_eff]
-        else:
-            new_recoveries_non_h = 0.0
-
-        if giorno >= tau_hr_eff:
-            new_recoveries_h = (1.0 - mu_H_eff) * nuovi_ospedalizzati_hist[giorno - tau_hr_eff]
-        else:
-            new_recoveries_h = 0.0
-
-        if giorno >= tau_hd_eff:
-            new_deaths_h = mu_H_eff * nuovi_ospedalizzati_hist[giorno - tau_hd_eff]
-        else:
-            new_deaths_h = 0.0
-
-        ingressi_in_R = new_recoveries_non_h + new_recoveries_h
-        ingressi_in_R_hist[giorno] = ingressi_in_R
-        if tau_rs_eff >= 0 and giorno >= tau_rs_eff:
-            new_waning_immunity = ingressi_in_R_hist[giorno - tau_rs_eff]
-        else:
-            new_waning_immunity = 0.0
-        # Aggiorna i compartimenti S, I, H, R con i nuovi flussi, assicurandosi di non andare sotto zero.
-        S[giorno + 1] = S[giorno] - new_infections + new_waning_immunity
-        I[giorno + 1] = max(0.0, I[giorno] + new_infections - new_hospitalizations - new_recoveries_non_h)
-        H[giorno + 1] = max(0.0, H[giorno] + new_hospitalizations - new_recoveries_h - new_deaths_h)
-        R[giorno + 1] = max(0.0, R[giorno] + new_recoveries_non_h + new_recoveries_h - new_waning_immunity)
-        D[giorno + 1] = max(0.0, D[giorno] + new_deaths_h)
+        # La socialita effettiva influenza i nuovi infetti tramite il fattore di contatto.
+        S[giorno + 1], I[giorno + 1], H[giorno + 1], R[giorno + 1], D[giorno + 1] = aggiorna_stato_epidemiologico(
+            S[giorno], I[giorno], H[giorno], R[giorno], D[giorno],
+            socialita_effettiva, beta, N, potenza_contatto,
+            nuovi_infetti_hist, nuovi_ospedalizzati_hist, ingressi_in_R_hist,
+            giorno,
+            h_eff, tau_ih_eff, tau_ir_eff, tau_hr_eff, tau_hd_eff, mu_H_eff, tau_rs_eff,
+        )
         
         c_schedule[giorno] = c_applicato
-        x_bar_schedule[giorno] = x_bar
-        x_star_schedule[giorno] = x_star
-        p_rischio_schedule[giorno] = p_t
+        x_bar_schedule[giorno] = socialita_prescritta
+        x_star_schedule[giorno] = socialita_effettiva
+        p_rischio_schedule[giorno] = rischio_percepito_corrente
         
         if verbose_progress:
             percentuale = int(np.floor(100 * (giorno + 1) / T))
@@ -1216,7 +1272,39 @@ def simula_sir_stackelberg_con_controllo_periodico(
     
     if verbose_progress:
         print("[Stackelberg MPC] simulazione completata.")
-    return S, I, R, H, D, c_schedule, x_bar_schedule, x_star_schedule, p_rischio_schedule, log_ottimizzazione
+    return RisultatoSimulazione(
+        S=S,
+        I=I,
+        R=R,
+        H=H,
+        D=D,
+        c_schedule=c_schedule,
+        x_bar_schedule=x_bar_schedule,
+        x_star_schedule=x_star_schedule,
+        p_rischio_schedule=p_rischio_schedule,
+        log_ottimizzazione=log_ottimizzazione,
+    )
+
+
+def simula_sir_stackelberg_con_controllo_periodico(
+    T,
+    stato_iniziale=stato_iniziale_default,
+    parametri_epidemiologici=parametri_epidemiologici_default,
+    parametri_costo=parametri_costo_default,
+    parametri_comportamentali=parametri_comportamentali_default,
+    configurazione_controllo=configurazione_controllo_default,
+    verbose_progress=verbose_progress_default,
+):
+    """Esegue una simulazione MPC usando la configurazione del modello."""
+    return _simula_sir_stackelberg_con_parametri(
+        stato_iniziale=stato_iniziale,
+        parametri_epidemiologici=parametri_epidemiologici,
+        parametri_costo=parametri_costo,
+        parametri_comportamentali=parametri_comportamentali,
+        configurazione_controllo=configurazione_controllo,
+        T=T,
+        verbose_progress=verbose_progress,
+    )
 
 
 # =============================================================================
@@ -1229,7 +1317,7 @@ def simula_sir_stackelberg_con_controllo_periodico(
 # -----------------------------------------------------------------------------
 
 def plot_dinamica_compartimenti_stackelberg(
-    t, S, I, R, N, beta, gamma, R0, t_picco,
+    t, S, I, R, parametri_epidemiologici, t_picco,
     H=None,
     D=None,
     simulation_label="quadratica",
@@ -1238,21 +1326,22 @@ def plot_dinamica_compartimenti_stackelberg(
     """Visualizza dinamica compartimenti (stessa logica di deterministic.py)."""
     fig, axes = plt.subplots(2, 1, figsize=(12, 9), sharex=True)
     fig.suptitle(
-        f"Modello SIR Stackelberg â€” Governo vs Cittadini\n"
+        f"Modello SIR Stackelberg - Governo vs Cittadini\n"
         f"Utility cittadini: {simulation_label}  |  "
-        f"$N={N}$,  $\\beta={beta}$,  $\\gamma={gamma}$,  $R_0={R0:.1f}$",
+        f"$N={parametri_epidemiologici.N}$,  "
+        f"$\\beta={parametri_epidemiologici.beta}$",
         fontsize=14,
         fontweight="bold",
     )
     
     ax1 = axes[0]
-    ax1.plot(t, S / N * 100, color="steelblue", lw=2, label="S â€” Suscettibili")
-    ax1.plot(t, I / N * 100, color="crimson", lw=2, label="I â€” Infetti (con Stackelberg)")
-    ax1.plot(t, R / N * 100, color="forestgreen", lw=2, label="R â€” Rimossi/Guariti")
+    ax1.plot(t, S / parametri_epidemiologici.N * 100, color="steelblue", lw=2, label="S - Suscettibili")
+    ax1.plot(t, I / parametri_epidemiologici.N * 100, color="crimson", lw=2, label="I - Infetti (con Stackelberg)")
+    ax1.plot(t, R / parametri_epidemiologici.N * 100, color="forestgreen", lw=2, label="R - Rimossi/Guariti")
     if H is not None:
-        ax1.plot(t, H / N * 100, color="darkorange", lw=2, label="H â€” Ospedalizzati")
+        ax1.plot(t, H / parametri_epidemiologici.N * 100, color="darkorange", lw=2, label="H - Ospedalizzati")
     if D is not None:
-        ax1.plot(t, D / N * 100, color="black", lw=2, label="D â€” Decessi cumulati")
+        ax1.plot(t, D / parametri_epidemiologici.N * 100, color="black", lw=2, label="D - Decessi cumulati")
     ax1.axvline(t_picco, color="crimson", lw=1.2, ls="--", alpha=0.6,
                 label=f"Picco I (giorno {t_picco})")
     ax1.set_ylabel("Frazione di popolazione (%)", fontsize=11)
@@ -1331,7 +1420,7 @@ def plot_dinamica_compartimenti_stackelberg(
     else:
         ax2.legend(fontsize=10)
     ax2.set_xlabel("Tempo (giorni)", fontsize=11)
-    ax2.set_title("Incidenza giornaliera (flusso S â†’ I)", fontsize=11)
+    ax2.set_title("Incidenza giornaliera (flusso S -> I)", fontsize=11)
     ax2.grid(True, alpha=0.3)
     
     plt.tight_layout()
@@ -1341,6 +1430,7 @@ def plot_dinamica_compartimenti_stackelberg(
 def plot_controllo_e_comportamento_stackelberg(
     t, S, I, c_schedule, x_bar_schedule, x_star_schedule, p_rischio_schedule,
     H,
+    parametri_costo,
     simulation_label="quadratica",
     output_path="sir_stackelberg_analisi.png",
 ):
@@ -1353,14 +1443,15 @@ def plot_controllo_e_comportamento_stackelberg(
         S,
         I,
         H,
-        costo_infetto_giornaliero,
-        k_saturazione_ospedali,
-        alpha_saturazione_ospedali,
+        parametri_costo.costo_infetto_giornaliero,
+        parametri_costo.k_saturazione_ospedali,
+        parametri_costo.alpha_saturazione_ospedali,
+        capacita_ospedaliera_infetti=parametri_costo.capacita_ospedaliera_infetti,
     )
     costo_istantaneo_controllo = costo_istantaneo[:-1]
     
     # c_s(t)
-    axes[0].step(t_controllo, c_schedule, where="post", lw=2, color="purple", label="c_s(t) â€” Governo")
+    axes[0].step(t_controllo, c_schedule, where="post", lw=2, color="purple", label="c_s(t) - Governo")
     axes[0].set_ylabel("c_s", fontsize=10)
     axes[0].grid(True, alpha=0.3)
     ax0_right = axes[0].twinx()
@@ -1380,8 +1471,8 @@ def plot_controllo_e_comportamento_stackelberg(
     axes[0].set_title("Spesa pubblica e costo epidemico istantaneo", fontsize=11)
     
     # x_bar vs x_star
-    axes[1].plot(t_controllo, x_bar_schedule, lw=2, color="orange", label="$\\bar{x}(t)$ â€” Prescrizione", marker='o', markersize=2)
-    axes[1].plot(t_controllo, x_star_schedule, lw=2, color="green", label="$x^*(t)$ â€” Best response", marker='s', markersize=2)
+    axes[1].plot(t_controllo, x_bar_schedule, lw=2, color="orange", label="$\\bar{x}(t)$ - Prescrizione", marker='o', markersize=2)
+    axes[1].plot(t_controllo, x_star_schedule, lw=2, color="green", label="$x^*(t)$ - Best response", marker='s', markersize=2)
     axes[1].set_ylabel("Socialita", fontsize=10)
     axes[1].set_ylim(0, 1.05)
     axes[1].grid(True, alpha=0.3)
@@ -1399,7 +1490,7 @@ def plot_controllo_e_comportamento_stackelberg(
     axes[2].set_title("Scostamento dalla prescrizione", fontsize=11)
     
     # Rischio percepito
-    axes[3].plot(t_controllo, p_rischio_schedule, lw=2, color="darkred", label="$p_t$ â€” Rischio percepito")
+    axes[3].plot(t_controllo, p_rischio_schedule, lw=2, color="darkred", label="$p_t$ - Rischio percepito")
     axes[3].fill_between(t_controllo, 0, p_rischio_schedule, alpha=0.3, color="darkred")
     axes[3].set_ylabel("Rischio", fontsize=10)
     axes[3].set_ylim(0, 1.05)
@@ -1418,728 +1509,6 @@ def plot_controllo_e_comportamento_stackelberg(
     plt.savefig(output_path, dpi=150)
 
 
-# -----------------------------------------------------------------------------
-# 6B) Scansioni e calibrazioni parametriche
-# -----------------------------------------------------------------------------
-# Queste funzioni non fanno parte del core dinamico: servono per sensitivity
-# analysis, calibrazione e confronto tra scenari.
-def esegui_scansione_alpha_lambda(
-    alpha_values, lambda_values, T_scan,
-):
-    """Esegue una scansione su alpha e lambda e stampa tabella di confronto."""
-    risultati = []
-
-    for alpha_val in alpha_values:
-        for lambda_val in lambda_values:
-            _, I_tmp, _, _, _, c_tmp, _, _, _, _ = simula_sir_stackelberg_con_controllo_periodico(
-                S_t0, I_t0, R_t0, N, beta, gamma,
-                T_scan, costo_infetto_giornaliero, k_saturazione_ospedali, alpha_val,
-                c_iniziale=c_iniziale_default,
-                intervallo_controllo=intervallo_controllo_default,
-                orizzonte_predizione=orizzonte_predizione_default,
-                c_min=c_min_default, c_max=c_max_default,
-                soglia_attivazione_controllo=soglia_attivazione_controllo_default,
-                fattore_isteresi=fattore_isteresi_default,
-                lambda_reg_controllo=lambda_val,
-                kappa_prescrizione=kappa_prescrizione,
-                rho_rischio=rho_rischio, eta_compliance=eta_compliance,
-                tau_HD=tau_HD_default,
-                tipo_best_response="quadratica",
-                verbose_progress=False,
-            )
-
-            t_picco = int(np.argmax(I_tmp))
-            picco_infetti = float(np.max(I_tmp))
-            quota_tempo_cmax = float(np.mean(np.isclose(c_tmp, c_max_default)))
-
-            risultati.append({
-                "alpha": float(alpha_val),
-                "lambda": float(lambda_val),
-                "picco": picco_infetti,
-                "giorno_picco": t_picco,
-                "quota_cmax": quota_tempo_cmax,
-            })
-
-    risultati.sort(key=lambda x: (x["picco"], x["quota_cmax"]))
-
-    print("\n" + "=" * 80)
-    print("SCAN CALIBRAZIONE PARAMETRI (alpha_saturazione_ospedali, lambda_reg_controllo)")
-    print("=" * 80)
-    print(f"Orizzonte scansione: T_scan={T_scan} giorni")
-    print("alpha | lambda | picco_infetti | giorno_picco | quota_tempo_a_cmax")
-    print("-" * 80)
-    for riga in risultati:
-        print(
-            f"{riga['alpha']:>5.1f} | "
-            f"{riga['lambda']:>6.1f} | "
-            f"{riga['picco']:>13.0f} | "
-            f"{riga['giorno_picco']:>11d} | "
-            f"{riga['quota_cmax']:>18.3f}"
-        )
-
-    return risultati
-
-
-def esegui_scansione_trigger_isteresi(
-    soglia_values, isteresi_values, T_scan,
-):
-    """Esegue una scansione su soglia di attivazione e isteresi del controllo."""
-    risultati = []
-
-    for soglia_val in soglia_values:
-        for isteresi_val in isteresi_values:
-            _, I_tmp, _, _, _, c_tmp, _, _, _, _ = simula_sir_stackelberg_con_controllo_periodico(
-                S_t0,
-                I_t0,
-                R_t0,
-                N,
-                beta,
-                gamma,
-                T_scan,
-                costo_infetto_giornaliero,
-                k_saturazione_ospedali,
-                alpha_saturazione_ospedali,
-                c_iniziale=c_iniziale_default,
-                intervallo_controllo=intervallo_controllo_default,
-                orizzonte_predizione=orizzonte_predizione_default,
-                c_min=c_min_default,
-                c_max=c_max_default,
-                soglia_attivazione_controllo=soglia_val,
-                fattore_isteresi=isteresi_val,
-                lambda_reg_controllo=lambda_reg_controllo,
-                kappa_prescrizione=kappa_prescrizione,
-                rho_rischio=rho_rischio,
-                eta_compliance=eta_compliance,
-                tau_HD=tau_HD_default,
-                tipo_best_response="quadratica",
-                verbose_progress=False,
-            )
-
-            t_picco = int(np.argmax(I_tmp))
-            picco_infetti = float(np.max(I_tmp))
-            quota_tempo_cmax = float(np.mean(np.isclose(c_tmp, c_max_default)))
-            quota_tempo_controllo_attivo = float(np.mean(c_tmp > c_min_default + 1e-9))
-
-            risultati.append({
-                "soglia": float(soglia_val),
-                "isteresi": float(isteresi_val),
-                "picco": picco_infetti,
-                "giorno_picco": t_picco,
-                "quota_cmax": quota_tempo_cmax,
-                "quota_controllo_attivo": quota_tempo_controllo_attivo,
-            })
-
-    risultati.sort(key=lambda x: (x["picco"], x["giorno_picco"]))
-
-    print("\n" + "=" * 80)
-    print("SCAN CALIBRAZIONE PARAMETRI (soglia_attivazione_controllo, fattore_isteresi)")
-    print("=" * 80)
-    print(f"Orizzonte scansione: T_scan={T_scan} giorni")
-    print("soglia | isteresi | picco_infetti | giorno_picco | quota_tempo_a_cmax | quota_tempo_controllo_attivo")
-    print("-" * 110)
-    for riga in risultati:
-        print(
-            f"{riga['soglia']:>6.4f} | "
-            f"{riga['isteresi']:>8.2f} | "
-            f"{riga['picco']:>13.0f} | "
-            f"{riga['giorno_picco']:>11d} | "
-            f"{riga['quota_cmax']:>18.3f} | "
-            f"{riga['quota_controllo_attivo']:>26.3f}"
-        )
-
-    return risultati
-
-
-def esegui_scansione_comportamento(
-    kappa_values, eta_values, rho_values, T_scan,
-):
-    """Esegue una scansione su prescrizione, compliance e rischio percepito."""
-    risultati = []
-
-    for kappa_val in kappa_values:
-        for eta_val in eta_values:
-            for rho_val in rho_values:
-                _, I_tmp, _, _, _, c_tmp, x_bar_tmp, x_star_tmp, _, _ = simula_sir_stackelberg_con_controllo_periodico(
-                    S_t0,
-                    I_t0,
-                    R_t0,
-                    N,
-                    beta,
-                    gamma,
-                    T_scan,
-                    costo_infetto_giornaliero,
-                    k_saturazione_ospedali,
-                    alpha_saturazione_ospedali,
-                    c_iniziale=c_iniziale_default,
-                    intervallo_controllo=intervallo_controllo_default,
-                    orizzonte_predizione=orizzonte_predizione_default,
-                    c_min=c_min_default,
-                    c_max=c_max_default,
-                    soglia_attivazione_controllo=soglia_attivazione_controllo_default,
-                    fattore_isteresi=fattore_isteresi_default,
-                    lambda_reg_controllo=lambda_reg_controllo,
-                    kappa_prescrizione=kappa_val,
-                    rho_rischio=rho_val,
-                    eta_compliance=eta_val,
-                    tau_HD=tau_HD_default,
-                    tipo_best_response="quadratica",
-                    verbose_progress=False,
-                )
-
-                t_picco = int(np.argmax(I_tmp))
-                picco_infetti = float(np.max(I_tmp))
-                quota_tempo_cmax = float(np.mean(np.isclose(c_tmp, c_max_default)))
-                gap_medio = float(np.mean(x_star_tmp - x_bar_tmp))
-
-                risultati.append({
-                    "kappa": float(kappa_val),
-                    "eta": float(eta_val),
-                    "rho": float(rho_val),
-                    "picco": picco_infetti,
-                    "giorno_picco": t_picco,
-                    "quota_cmax": quota_tempo_cmax,
-                    "gap_medio": gap_medio,
-                })
-
-    risultati.sort(key=lambda x: (x["picco"], x["quota_cmax"], abs(x["gap_medio"])))
-
-    print("\n" + "=" * 96)
-    print("SCAN CALIBRAZIONE PARAMETRI (kappa_prescrizione, eta_compliance, rho_rischio)")
-    print("=" * 96)
-    print(f"Orizzonte scansione: T_scan={T_scan} giorni")
-    print("Nota: rho_rischio entra nella utility quadratica tramite p_t = clip(rho * I_t / N, 0, 1).")
-    print("kappa | eta | rho | picco_infetti | giorno_picco | quota_tempo_a_cmax | gap_medio")
-    print("-" * 96)
-    for riga in risultati:
-        print(
-            f"{riga['kappa']:>5.3f} | "
-            f"{riga['eta']:>4.1f} | "
-            f"{riga['rho']:>3.2f} | "
-            f"{riga['picco']:>13.0f} | "
-            f"{riga['giorno_picco']:>11d} | "
-            f"{riga['quota_cmax']:>18.3f} | "
-            f"{riga['gap_medio']:>9.4f}"
-        )
-
-    return risultati
-
-
-def calibra_parametri_logaritmica_min_picco_due_stadi(
-    T_scan,
-    a_range,
-    lambda_rischio_range,
-    rho_range,
-    num_punti_coarse=6,
-    num_punti_refine=5,
-    top_k_stage1=4,
-    frazione_refine=0.2,
-):
-    """
-    Calibrazione comportamentale utility logaritmica in due stadi.
-
-    STADIO 1: griglia grossolana "a sestante" nel range plausibile.
-    STADIO 2: raffinamento locale attorno ai migliori candidati stage 1.
-
-    Criterio di selezione: minimizzare il picco massimo degli infetti.
-    """
-    def valuta_tripla(a_val, lambda_rischio_val, rho_val):
-        S_tmp, I_tmp, _, H_tmp, _, c_tmp, x_bar_tmp, x_star_tmp, _, _ = simula_sir_stackelberg_con_controllo_periodico(
-            S_t0,
-            I_t0,
-            R_t0,
-            N,
-            beta,
-            gamma,
-            T_scan,
-            costo_infetto_giornaliero,
-            k_saturazione_ospedali,
-            alpha_saturazione_ospedali,
-            c_iniziale=c_iniziale_default,
-            intervallo_controllo=intervallo_controllo_default,
-            orizzonte_predizione=orizzonte_predizione_default,
-            c_min=c_min_default,
-            c_max=c_max_default,
-            soglia_attivazione_controllo=soglia_attivazione_controllo_default,
-            fattore_isteresi=fattore_isteresi_default,
-            lambda_reg_controllo=lambda_reg_controllo,
-            kappa_prescrizione=kappa_prescrizione,
-            rho_rischio=rho_val,
-            eta_compliance=eta_compliance,
-            a_logaritmica=a_val,
-            epsilon_logaritmica=epsilon_logaritmica_default,
-            lambda_rischio_logaritmica=lambda_rischio_val,
-            num_grid_logaritmica=num_grid_logaritmica_default,
-            tau_HD=tau_HD_default,
-            tipo_best_response="logaritmica",
-            verbose_progress=False,
-        )
-
-        picco_infetti = float(np.max(I_tmp))
-        picco_percent = float(100.0 * picco_infetti / N)
-        giorno_picco = int(np.argmax(I_tmp))
-        quota_tempo_cmax = float(np.mean(np.isclose(c_tmp, c_max_default, rtol=1e-7, atol=1e-9)))
-        compliance_media = float(np.mean([x_star_tmp[i] / max(x_bar_tmp[i], 0.01) for i in range(len(x_star_tmp))])) if T_scan > 0 else np.nan
-        costo_totale = calcola_costo_epidemiologico_cumulato_con_controllo_variabile(
-            S_tmp,
-            I_tmp,
-            H_tmp,
-            costo_infetto_giornaliero,
-            c_tmp,
-            k_saturazione_ospedali,
-            alpha_saturazione_ospedali,
-            0,
-            T_scan,
-        )
-
-        return {
-            "a_logaritmica": float(a_val),
-            "lambda_rischio_logaritmica": float(lambda_rischio_val),
-            "rho_rischio": float(rho_val),
-            "picco": picco_infetti,
-            "picco_percent": picco_percent,
-            "giorno_picco": giorno_picco,
-            "quota_cmax": quota_tempo_cmax,
-            "compliance_media": compliance_media,
-            "costo_totale": float(costo_totale),
-        }
-
-    def sort_key(item):
-        return (item["picco"], item["costo_totale"], item["quota_cmax"])
-
-    a_values_stage1 = np.linspace(a_range[0], a_range[1], num_punti_coarse)
-    lambda_values_stage1 = np.linspace(lambda_rischio_range[0], lambda_rischio_range[1], num_punti_coarse)
-    rho_values_stage1 = np.linspace(rho_range[0], rho_range[1], num_punti_coarse)
-
-    risultati_stage1 = [
-        valuta_tripla(a_val, lambda_val, rho_val)
-        for a_val in a_values_stage1
-        for lambda_val in lambda_values_stage1
-        for rho_val in rho_values_stage1
-    ]
-    risultati_stage1.sort(key=sort_key)
-
-    top_k_eff = max(1, min(top_k_stage1, len(risultati_stage1)))
-    semi_stage2 = risultati_stage1[:top_k_eff]
-
-    ampiezza_a = max((a_range[1] - a_range[0]) * frazione_refine, 1e-8)
-    ampiezza_lambda = max((lambda_rischio_range[1] - lambda_rischio_range[0]) * frazione_refine, 1e-8)
-    ampiezza_rho = max((rho_range[1] - rho_range[0]) * frazione_refine, 1e-8)
-
-    triple_stage2 = set()
-    for seed in semi_stage2:
-        a_local_min = max(a_range[0], seed["a_logaritmica"] - ampiezza_a)
-        a_local_max = min(a_range[1], seed["a_logaritmica"] + ampiezza_a)
-        lambda_local_min = max(lambda_rischio_range[0], seed["lambda_rischio_logaritmica"] - ampiezza_lambda)
-        lambda_local_max = min(lambda_rischio_range[1], seed["lambda_rischio_logaritmica"] + ampiezza_lambda)
-        rho_local_min = max(rho_range[0], seed["rho_rischio"] - ampiezza_rho)
-        rho_local_max = min(rho_range[1], seed["rho_rischio"] + ampiezza_rho)
-
-        a_values_local = np.linspace(a_local_min, a_local_max, num_punti_refine)
-        lambda_values_local = np.linspace(lambda_local_min, lambda_local_max, num_punti_refine)
-        rho_values_local = np.linspace(rho_local_min, rho_local_max, num_punti_refine)
-
-        for a_val in a_values_local:
-            for lambda_val in lambda_values_local:
-                for rho_val in rho_values_local:
-                    triple_stage2.add((round(float(a_val), 10), round(float(lambda_val), 10), round(float(rho_val), 10)))
-
-    risultati_stage2 = [
-        valuta_tripla(a_val, lambda_val, rho_val)
-        for (a_val, lambda_val, rho_val) in sorted(triple_stage2)
-    ]
-    risultati_stage2.sort(key=sort_key)
-    migliore = risultati_stage2[0]
-
-    print("\n" + "=" * 126)
-    print("CALIBRAZIONE UTILITY LOGARITMICA PURA (MINIMIZZAZIONE PICCO) - DUE STADI")
-    print("=" * 126)
-    print(
-        f"Range plausibili: a in [{a_range[0]:.2f}, {a_range[1]:.2f}], "
-        f"lambda_rischio in [{lambda_rischio_range[0]:.2f}, {lambda_rischio_range[1]:.2f}], "
-        f"rho in [{rho_range[0]:.2f}, {rho_range[1]:.2f}]"
-    )
-    print(
-        f"Stadio 1 (coarse): {num_punti_coarse}x{num_punti_coarse}x{num_punti_coarse} = {len(risultati_stage1)} scenari | "
-        f"top_k={top_k_eff}"
-    )
-    print(f"Stadio 2 (refine): {len(risultati_stage2)} scenari | orizzonte calibrazione T_scan={T_scan} giorni")
-
-    print("\nTop scenari STADIO 1 (primi 10):")
-    print("a_log | lambda_rischio | rho | picco_infetti | picco_% | giorno_picco | costo_totale")
-    print("-" * 108)
-    for riga in risultati_stage1[:10]:
-        print(
-            f"{riga['a_logaritmica']:>5.2f} | "
-            f"{riga['lambda_rischio_logaritmica']:>14.2f} | "
-            f"{riga['rho_rischio']:>3.2f} | "
-            f"{riga['picco']:>13.0f} | "
-            f"{riga['picco_percent']:>7.2f} | "
-            f"{riga['giorno_picco']:>11d} | "
-            f"{riga['costo_totale']:>11,.0f}"
-        )
-
-    print("\nTop scenari STADIO 2 (primi 12):")
-    print("a_log | lambda_rischio | rho | picco_infetti | picco_% | giorno_picco | costo_totale")
-    print("-" * 108)
-    for riga in risultati_stage2[:12]:
-        print(
-            f"{riga['a_logaritmica']:>5.2f} | "
-            f"{riga['lambda_rischio_logaritmica']:>14.2f} | "
-            f"{riga['rho_rischio']:>3.2f} | "
-            f"{riga['picco']:>13.0f} | "
-            f"{riga['picco_percent']:>7.2f} | "
-            f"{riga['giorno_picco']:>11d} | "
-            f"{riga['costo_totale']:>11,.0f}"
-        )
-
-    print("\nMiglior scenario finale (picco minimo):")
-    print(
-        f"  a_logaritmica={migliore['a_logaritmica']:.3f}, "
-        f"lambda_rischio_logaritmica={migliore['lambda_rischio_logaritmica']:.3f}, "
-        f"rho_rischio={migliore['rho_rischio']:.3f}, "
-        f"picco={migliore['picco']:.0f} ({migliore['picco_percent']:.2f}%), "
-        f"giorno_picco={migliore['giorno_picco']}, costo_totale={migliore['costo_totale']:,.0f}"
-    )
-
-    return {
-        "stage1": risultati_stage1,
-        "stage2": risultati_stage2,
-        "migliore": migliore,
-    }
-
-
-def valuta_scenario_target_picco(
-    lambda_val,
-    c_max_val,
-    T_scan,
-    target_picco_percent,
-    tolleranza_percent,
-):
-    """Valuta un singolo scenario (lambda, c_max) rispetto al target di picco."""
-    c_min_eff = min(c_min_default, c_max_val)
-    c_init_eff = float(np.clip(c_iniziale_default, c_min_eff, c_max_val))
-
-    S_tmp, I_tmp, _, H_tmp, _, c_tmp, _, _, _, _ = simula_sir_stackelberg_con_controllo_periodico(
-        S_t0,
-        I_t0,
-        R_t0,
-        N,
-        beta,
-        gamma,
-        T_scan,
-        costo_infetto_giornaliero,
-        k_saturazione_ospedali,
-        alpha_saturazione_ospedali,
-        c_iniziale=c_init_eff,
-        intervallo_controllo=intervallo_controllo_default,
-        orizzonte_predizione=orizzonte_predizione_default,
-        c_min=c_min_eff,
-        c_max=c_max_val,
-        soglia_attivazione_controllo=soglia_attivazione_controllo_default,
-        fattore_isteresi=fattore_isteresi_default,
-        lambda_reg_controllo=lambda_val,
-        kappa_prescrizione=kappa_prescrizione,
-        rho_rischio=rho_rischio,
-        eta_compliance=eta_compliance,
-        tau_HD=tau_HD_default,
-        tipo_best_response="quadratica",
-        verbose_progress=False,
-    )
-
-    picco_infetti = float(np.max(I_tmp))
-    picco_percent = 100.0 * picco_infetti / N
-    t_picco = int(np.argmax(I_tmp))
-    distanza_target_percent = abs(picco_percent - target_picco_percent)
-    in_tolleranza = distanza_target_percent <= tolleranza_percent
-    quota_tempo_cmax = float(np.mean(np.isclose(c_tmp, c_max_val, rtol=1e-7, atol=1e-9)))
-
-    costo_totale = calcola_costo_epidemiologico_cumulato_con_controllo_variabile(
-        S_tmp,
-        I_tmp,
-        H_tmp,
-        costo_infetto_giornaliero,
-        c_tmp,
-        k_saturazione_ospedali,
-        alpha_saturazione_ospedali,
-        0,
-        T_scan,
-        lambda_val,
-    )
-
-    return {
-        "lambda": float(lambda_val),
-        "c_max": float(c_max_val),
-        "picco": picco_infetti,
-        "picco_percent": float(picco_percent),
-        "distanza_target_percent": float(distanza_target_percent),
-        "in_tolleranza": bool(in_tolleranza),
-        "giorno_picco": t_picco,
-        "quota_cmax": quota_tempo_cmax,
-        "costo_totale": float(costo_totale),
-    }
-
-
-def esegui_scansione_target_picco(
-    lambda_values, c_max_values, T_scan,
-    target_picco_percent=target_picco_percent_default,
-    tolleranza_percent=tolleranza_target_percent_default,
-):
-    """
-    Esegue una scansione su (lambda_reg_controllo, c_max) con benchmark sul picco infetti.
-
-    # Obiettivo principale: avvicinare il picco infetti a target_picco_percent della popolazione.
-    # L'ordinamento finale usa come priorita:
-    # 1) distanza assoluta dal target;
-    # 2) minor quota di tempo a c_max (evita soluzioni sempre in saturazione);
-    # 3) minor costo totale.
-    """
-    risultati = []
-    target_assoluto = (target_picco_percent / 100.0) * N
-
-    for lambda_val in lambda_values:
-        for c_max_val in c_max_values:
-            c_min_eff = min(c_min_default, c_max_val)
-            c_init_eff = float(np.clip(c_iniziale_default, c_min_eff, c_max_val))
-
-            S_tmp, I_tmp, _, H_tmp, _, c_tmp, _, _, _, _ = simula_sir_stackelberg_con_controllo_periodico(
-                S_t0,
-                I_t0,
-                R_t0,
-                N,
-                beta,
-                gamma,
-                T_scan,
-                costo_infetto_giornaliero,
-                k_saturazione_ospedali,
-                alpha_saturazione_ospedali,
-                c_iniziale=c_init_eff,
-                intervallo_controllo=intervallo_controllo_default,
-                orizzonte_predizione=orizzonte_predizione_default,
-                c_min=c_min_eff,
-                c_max=c_max_val,
-                soglia_attivazione_controllo=soglia_attivazione_controllo_default,
-                fattore_isteresi=fattore_isteresi_default,
-                lambda_reg_controllo=lambda_val,
-                kappa_prescrizione=kappa_prescrizione,
-                rho_rischio=rho_rischio,
-                eta_compliance=eta_compliance,
-                tau_HD=tau_HD_default,
-                tipo_best_response="quadratica",
-                verbose_progress=False,
-            )
-
-            picco_infetti = float(np.max(I_tmp))
-            picco_percent = 100.0 * picco_infetti / N
-            t_picco = int(np.argmax(I_tmp))
-            distanza_target_percent = abs(picco_percent - target_picco_percent)
-            in_tolleranza = distanza_target_percent <= tolleranza_percent
-            quota_tempo_cmax = float(np.mean(np.isclose(c_tmp, c_max_val, rtol=1e-7, atol=1e-9)))
-
-            costo_totale = calcola_costo_epidemiologico_cumulato_con_controllo_variabile(
-                S_tmp,
-                I_tmp,
-                H_tmp,
-                costo_infetto_giornaliero,
-                c_tmp,
-                k_saturazione_ospedali,
-                alpha_saturazione_ospedali,
-                0,
-                T_scan,
-                lambda_val,
-            )
-
-            risultati.append({
-                "lambda": float(lambda_val),
-                "c_max": float(c_max_val),
-                "picco": picco_infetti,
-                "picco_percent": float(picco_percent),
-                "target_assoluto": float(target_assoluto),
-                "distanza_target_percent": float(distanza_target_percent),
-                "in_tolleranza": bool(in_tolleranza),
-                "giorno_picco": t_picco,
-                "quota_cmax": quota_tempo_cmax,
-                "costo_totale": float(costo_totale),
-            })
-
-    risultati.sort(
-        key=lambda x: (
-            x["distanza_target_percent"],
-            x["quota_cmax"],
-            x["costo_totale"],
-        )
-    )
-
-    print("\n" + "=" * 112)
-    print("SCAN CALIBRAZIONE TARGET PICCO (lambda_reg_controllo, c_max)")
-    print("=" * 112)
-    print(
-        f"Target picco: {target_picco_percent:.1f}% della popolazione "
-        f"(~{target_assoluto:.0f} infetti), tolleranza +/-{tolleranza_percent:.1f}%"
-    )
-    print(f"Orizzonte scansione: T_scan={T_scan} giorni")
-    print("lambda | c_max | picco_infetti | picco_% | dist_target_% | in_tol | giorno_picco | quota_tempo_a_cmax")
-    print("-" * 112)
-
-    for riga in risultati:
-        print(
-            f"{riga['lambda']:>6.1f} | "
-            f"{riga['c_max']:>5.1f} | "
-            f"{riga['picco']:>13.0f} | "
-            f"{riga['picco_percent']:>7.2f} | "
-            f"{riga['distanza_target_percent']:>13.2f} | "
-            f"{str(riga['in_tolleranza']):>6s} | "
-            f"{riga['giorno_picco']:>11d} | "
-            f"{riga['quota_cmax']:>18.3f}"
-        )
-
-    migliori_in_tolleranza = [r for r in risultati if r["in_tolleranza"]]
-    if migliori_in_tolleranza:
-        best = migliori_in_tolleranza[0]
-        print("\nMiglior scenario IN tolleranza:")
-    else:
-        best = risultati[0]
-        print("\nNessuno scenario entro tolleranza: migliore per distanza dal target:")
-
-    print(
-        f"  lambda={best['lambda']:.1f}, c_max={best['c_max']:.1f}, "
-        f"picco={best['picco']:.0f} ({best['picco_percent']:.2f}%), "
-        f"dist_target={best['distanza_target_percent']:.2f}%, "
-        f"quota_cmax={best['quota_cmax']:.3f}"
-    )
-
-    return risultati
-
-
-def esegui_scansione_target_picco_due_stadi(
-    lambda_values_stage1,
-    c_max_values_stage1,
-    T_scan,
-    target_picco_percent=target_picco_percent_default,
-    tolleranza_percent=tolleranza_target_percent_default,
-    top_k_stage1=3,
-    fattori_raffinamento_lambda=None,
-    fattori_raffinamento_cmax=None,
-):
-    """
-    Scansione target picco in due stadi.
-
-    STADIO 1: griglia larga su (lambda, c_max).
-    STADIO 2: raffinamento locale attorno ai top_k scenari dello stadio 1.
-
-    L'ordinamento usa: distanza dal target -> quota tempo a c_max -> costo totale.
-    """
-    target_assoluto = (target_picco_percent / 100.0) * N
-    key_sort = lambda x: (
-        x["distanza_target_percent"],
-        x["quota_cmax"],
-        x["costo_totale"],
-    )
-
-    if fattori_raffinamento_lambda is None:
-        fattori_raffinamento_lambda = [0.7, 0.85, 1.0, 1.15, 1.35]
-    if fattori_raffinamento_cmax is None:
-        fattori_raffinamento_cmax = [0.75, 0.9, 1.0, 1.1, 1.25]
-
-    risultati_stage1 = []
-    for lambda_val in lambda_values_stage1:
-        for c_max_val in c_max_values_stage1:
-            risultati_stage1.append(
-                valuta_scenario_target_picco(
-                    lambda_val,
-                    c_max_val,
-                    T_scan,
-                    target_picco_percent,
-                    tolleranza_percent,
-                )
-            )
-
-    risultati_stage1.sort(key=key_sort)
-    top_k_eff = max(1, min(top_k_stage1, len(risultati_stage1)))
-    semi_stage2 = risultati_stage1[:top_k_eff]
-
-    coppie_stage2 = set()
-    for seed in semi_stage2:
-        for f_lambda in fattori_raffinamento_lambda:
-            for f_cmax in fattori_raffinamento_cmax:
-                lambda_new = max(1e-8, float(seed["lambda"] * f_lambda))
-                c_max_new = max(c_min_default, float(seed["c_max"] * f_cmax))
-                coppie_stage2.add((round(lambda_new, 10), round(c_max_new, 10)))
-
-    for seed in semi_stage2:
-        coppie_stage2.add((round(float(seed["lambda"]), 10), round(float(seed["c_max"]), 10)))
-
-    risultati_stage2 = []
-    for lambda_val, c_max_val in sorted(coppie_stage2):
-        risultati_stage2.append(
-            valuta_scenario_target_picco(
-                lambda_val,
-                c_max_val,
-                T_scan,
-                target_picco_percent,
-                tolleranza_percent,
-            )
-        )
-
-    risultati_stage2.sort(key=key_sort)
-
-    print("\n" + "=" * 116)
-    print("SCAN CALIBRAZIONE TARGET PICCO A DUE STADI (lambda_reg_controllo, c_max)")
-    print("=" * 116)
-    print(
-        f"Target picco: {target_picco_percent:.1f}% della popolazione "
-        f"(~{target_assoluto:.0f} infetti), tolleranza +/-{tolleranza_percent:.1f}%"
-    )
-    print(f"Orizzonte scansione: T_scan={T_scan} giorni")
-    print(
-        f"Stadio 1: {len(lambda_values_stage1)}x{len(c_max_values_stage1)}={len(risultati_stage1)} scenari | "
-        f"top_k={top_k_eff}"
-    )
-    print(f"Stadio 2: raffinamento locale su {len(coppie_stage2)} scenari")
-
-    print("\nTop scenari STADIO 1 (primi 10):")
-    print("lambda | c_max | picco_% | dist_target_% | in_tol | quota_tempo_a_cmax")
-    print("-" * 84)
-    for riga in risultati_stage1[:10]:
-        print(
-            f"{riga['lambda']:>8.3f} | "
-            f"{riga['c_max']:>7.3f} | "
-            f"{riga['picco_percent']:>7.2f} | "
-            f"{riga['distanza_target_percent']:>13.2f} | "
-            f"{str(riga['in_tolleranza']):>6s} | "
-            f"{riga['quota_cmax']:>18.3f}"
-        )
-
-    print("\nTop scenari STADIO 2 (primi 12):")
-    print("lambda | c_max | picco_% | dist_target_% | in_tol | quota_tempo_a_cmax")
-    print("-" * 84)
-    for riga in risultati_stage2[:12]:
-        print(
-            f"{riga['lambda']:>8.3f} | "
-            f"{riga['c_max']:>7.3f} | "
-            f"{riga['picco_percent']:>7.2f} | "
-            f"{riga['distanza_target_percent']:>13.2f} | "
-            f"{str(riga['in_tolleranza']):>6s} | "
-            f"{riga['quota_cmax']:>18.3f}"
-        )
-
-    migliori_tol_stage2 = [r for r in risultati_stage2 if r["in_tolleranza"]]
-    migliore_stage2 = migliori_tol_stage2[0] if migliori_tol_stage2 else risultati_stage2[0]
-
-    print("\nMigliore scenario finale (STADIO 2):")
-    print(
-        f"  lambda={migliore_stage2['lambda']:.3f}, c_max={migliore_stage2['c_max']:.3f}, "
-        f"picco={migliore_stage2['picco']:.0f} ({migliore_stage2['picco_percent']:.2f}%), "
-        f"dist_target={migliore_stage2['distanza_target_percent']:.2f}%, "
-        f"quota_cmax={migliore_stage2['quota_cmax']:.3f}, in_tolleranza={migliore_stage2['in_tolleranza']}"
-    )
-
-    return {
-        "stage1": risultati_stage1,
-        "stage2": risultati_stage2,
-        "migliore_finale": migliore_stage2,
-    }
-
-
 # =============================================================================
 # 7. Script di esecuzione (entrypoint)
 # =============================================================================
@@ -2152,8 +1521,9 @@ def main():
     print("=" * 80)
     print(
         "Reinfezioni abilitate: "
-        f"{considera_reinfezioni_default} | "
-        f"ritardo immunita R->S (giorni): {tau_IRS_default:.1f}"
+        f"{parametri_epidemiologici_default.considera_reinfezioni} | "
+        f"ritardo immunita R->S (giorni): "
+        f"{parametri_epidemiologici_default.tau_IRS:.1f}"
     )
 
     risultati_confronto = esegui_confronto_quadratica_vs_logaritmica()
@@ -2169,99 +1539,89 @@ def esegui_confronto_quadratica_vs_logaritmica():
     """
     Esegue le due simulazioni, calcola metriche comparative e stampa il report.
     """
-    a_logaritmica_calibrata = a_logaritmica_default
-    lambda_rischio_logaritmica_calibrata = lambda_rischio_logaritmica_default
-    rho_rischio_logaritmica_calibrato = rho_rischio_logaritmica_default
+    a_logaritmica_calibrata = parametri_comportamentali_default.a_logaritmica
+    lambda_rischio_logaritmica_calibrata = parametri_comportamentali_default.lambda_rischio_logaritmica
+    rho_rischio_logaritmica_calibrato = parametri_comportamentali_default.rho_rischio
 
     print("\n" + "=" * 80)
     print("CONFRONTO FINALE IN SINGOLA RUN: QUADRATICA VS LOGARITMICA")
     print("=" * 80)
 
-    (
-        S_quadratica,
-        I_quadratica,
-        R_quadratica,
-        H_quadratica,
-        D_quadratica,
-        c_quadratica,
-        x_bar_quadratica,
-        x_star_quadratica,
-        p_quadratica,
-        log_ottimizzazioni_quadratica,
-    ) = simula_sir_stackelberg_con_controllo_periodico(
-        S_t0, I_t0, R_t0, N, beta, gamma, T,
-        costo_infetto_giornaliero, k_saturazione_ospedali, alpha_saturazione_ospedali,
-        c_iniziale=c_iniziale_default, intervallo_controllo=intervallo_controllo_default,
-        orizzonte_predizione=orizzonte_predizione_default,
-        c_min=c_min_default, c_max=c_max_default,
-        soglia_attivazione_controllo=soglia_attivazione_controllo_default, fattore_isteresi=fattore_isteresi_default,
-        lambda_reg_controllo=lambda_reg_controllo,
-        kappa_prescrizione=kappa_prescrizione, rho_rischio=rho_rischio,
-        eta_compliance=eta_compliance,
-        tau_HD=tau_HD_default,
-        tipo_best_response="quadratica",
+    risultato_quadratico = simula_sir_stackelberg_con_controllo_periodico(
+        T=T,
+        stato_iniziale=stato_iniziale_default,
+        parametri_epidemiologici=parametri_epidemiologici_default,
+        parametri_costo=parametri_costo_default,
+        parametri_comportamentali=replace(
+            parametri_comportamentali_default,
+            tipo_best_response="quadratica",
+        ),
+        configurazione_controllo=configurazione_controllo_default,
         verbose_progress=verbose_progress_default,
     )
 
-    (
-        S_logaritmica,
-        I_logaritmica,
-        R_logaritmica,
-        H_logaritmica,
-        D_logaritmica,
-        c_logaritmica,
-        x_bar_logaritmica,
-        x_star_logaritmica,
-        p_logaritmica,
-        log_ottimizzazioni_logaritmica,
-    ) = simula_sir_stackelberg_con_controllo_periodico(
-        S_t0, I_t0, R_t0, N, beta, gamma, T,
-        costo_infetto_giornaliero, k_saturazione_ospedali, alpha_saturazione_ospedali,
-        c_iniziale=c_iniziale_default,
-        intervallo_controllo=intervallo_controllo_default, orizzonte_predizione=orizzonte_predizione_default,
-        c_min=c_min_default, c_max=c_max_default,
-        soglia_attivazione_controllo=soglia_attivazione_controllo_default, fattore_isteresi=fattore_isteresi_default,
-        lambda_reg_controllo=lambda_reg_controllo, kappa_prescrizione=kappa_prescrizione,
-        rho_rischio=rho_rischio_logaritmica_default,
-        eta_compliance=eta_compliance,
-        a_logaritmica=a_logaritmica_default, epsilon_logaritmica=epsilon_logaritmica_default,
-        lambda_rischio_logaritmica=lambda_rischio_logaritmica_default,
-        num_grid_logaritmica=num_grid_logaritmica_default,
-        tau_HD=tau_HD_default,
-        tipo_best_response="logaritmica",
+    risultato_logaritmico = simula_sir_stackelberg_con_controllo_periodico(
+        T=T,
+        stato_iniziale=stato_iniziale_default,
+        parametri_epidemiologici=parametri_epidemiologici_default,
+        parametri_costo=parametri_costo_default,
+        parametri_comportamentali=replace(
+            parametri_comportamentali_default,
+            tipo_best_response="logaritmica",
+            rho_rischio=parametri_comportamentali_default.rho_rischio,
+        ),
+        configurazione_controllo=configurazione_controllo_default,
         verbose_progress=verbose_progress_default,
     )
 
-    giorno_picco_quadratica = int(I_quadratica.argmax())
-    giorno_picco_logaritmica = int(I_logaritmica.argmax())
-    picco_infetti_quadratica = float(I_quadratica.max())
-    picco_infetti_logaritmica = float(I_logaritmica.max())
+    giorno_picco_quadratica = int(risultato_quadratico.I.argmax())
+    giorno_picco_logaritmica = int(risultato_logaritmico.I.argmax())
+    picco_infetti_quadratica = float(risultato_quadratico.I.max())
+    picco_infetti_logaritmica = float(risultato_logaritmico.I.max())
 
     costo_totale_quadratica = calcola_costo_epidemiologico_cumulato_con_controllo_variabile(
-        S_quadratica, I_quadratica, H_quadratica, costo_infetto_giornaliero, c_quadratica, k_saturazione_ospedali,
-        alpha_saturazione_ospedali, 0, T, lambda_reg_controllo,
+        risultato_quadratico.S, risultato_quadratico.I, risultato_quadratico.H,
+        parametri_costo_default.costo_infetto_giornaliero,
+        risultato_quadratico.c_schedule,
+        parametri_costo_default.k_saturazione_ospedali,
+        parametri_costo_default.alpha_saturazione_ospedali,
+        0, T, parametri_costo_default.lambda_reg_controllo,
+        capacita_ospedaliera_infetti=parametri_costo_default.capacita_ospedaliera_infetti,
     )
     costo_totale_logaritmica = calcola_costo_epidemiologico_cumulato_con_controllo_variabile(
-        S_logaritmica, I_logaritmica, H_logaritmica, costo_infetto_giornaliero, c_logaritmica, k_saturazione_ospedali,
-        alpha_saturazione_ospedali, 0, T, lambda_reg_controllo,
+        risultato_logaritmico.S, risultato_logaritmico.I, risultato_logaritmico.H,
+        parametri_costo_default.costo_infetto_giornaliero,
+        risultato_logaritmico.c_schedule,
+        parametri_costo_default.k_saturazione_ospedali,
+        parametri_costo_default.alpha_saturazione_ospedali,
+        0, T, parametri_costo_default.lambda_reg_controllo,
+        capacita_ospedaliera_infetti=parametri_costo_default.capacita_ospedaliera_infetti,
     )
 
     compliance_media_quadratica = np.mean([
-        x_star_quadratica[i] / max(x_bar_quadratica[i], 0.01)
-        for i in range(len(x_star_quadratica))
+        risultato_quadratico.x_star_schedule[i] / max(
+            risultato_quadratico.x_bar_schedule[i], 0.01
+        )
+        for i in range(len(risultato_quadratico.x_star_schedule))
     ]) if T > 0 else np.nan
     compliance_media_logaritmica = np.mean([
-        x_star_logaritmica[i] / max(x_bar_logaritmica[i], 0.01)
-        for i in range(len(x_star_logaritmica))
+        risultato_logaritmico.x_star_schedule[i] / max(
+            risultato_logaritmico.x_bar_schedule[i], 0.01
+        )
+        for i in range(len(risultato_logaritmico.x_star_schedule))
     ]) if T > 0 else np.nan
-    gap_medio_quadratica = float(np.mean(x_star_quadratica - x_bar_quadratica))
-    gap_medio_logaritmica = float(np.mean(x_star_logaritmica - x_bar_logaritmica))
-    giorno_picco_ospedalizzati_quadratica = int(np.argmax(H_quadratica))
-    giorno_picco_ospedalizzati_logaritmica = int(np.argmax(H_logaritmica))
-    picco_ospedalizzati_quadratica = float(np.max(H_quadratica))
-    picco_ospedalizzati_logaritmica = float(np.max(H_logaritmica))
-    decessi_finali_quadratica = float(D_quadratica[-1])
-    decessi_finali_logaritmica = float(D_logaritmica[-1])
+    gap_medio_quadratica = float(np.mean(
+        risultato_quadratico.x_star_schedule - risultato_quadratico.x_bar_schedule
+    ))
+    gap_medio_logaritmica = float(np.mean(
+        risultato_logaritmico.x_star_schedule - risultato_logaritmico.x_bar_schedule
+    ))
+    giorno_picco_ospedalizzati_quadratica = int(np.argmax(risultato_quadratico.H))
+    giorno_picco_ospedalizzati_logaritmica = int(np.argmax(risultato_logaritmico.H))
+    picco_ospedalizzati_quadratica = float(np.max(risultato_quadratico.H))
+    picco_ospedalizzati_logaritmica = float(np.max(risultato_logaritmico.H))
+    decessi_finali_quadratica = float(risultato_quadratico.D[-1])
+    decessi_finali_logaritmica = float(risultato_logaritmico.D[-1])
 
     print("\nParametri utility logaritmica usati (default correnti):")
     print(
@@ -2293,34 +1653,18 @@ def esegui_confronto_quadratica_vs_logaritmica():
     print(f"  Delta complianza media: {compliance_media_logaritmica - compliance_media_quadratica:+.3f}")
 
     if verbose_progress_default:
-        print(f"\nNumero ottimizzazioni MPC quadratica: {len(log_ottimizzazioni_quadratica)}")
-        print(f"Numero ottimizzazioni MPC logaritmica: {len(log_ottimizzazioni_logaritmica)}")
+        print(
+            f"\nNumero ottimizzazioni MPC quadratica: "
+            f"{len(risultato_quadratico.log_ottimizzazione)}"
+        )
+        print(
+            f"Numero ottimizzazioni MPC logaritmica: "
+            f"{len(risultato_logaritmico.log_ottimizzazione)}"
+        )
 
     return {
-        "quadratica": {
-            "S": S_quadratica,
-            "I": I_quadratica,
-            "R": R_quadratica,
-            "H": H_quadratica,
-            "D": D_quadratica,
-            "c": c_quadratica,
-            "x_bar": x_bar_quadratica,
-            "x_star": x_star_quadratica,
-            "p": p_quadratica,
-            "giorno_picco": giorno_picco_quadratica,
-        },
-        "logaritmica": {
-            "S": S_logaritmica,
-            "I": I_logaritmica,
-            "R": R_logaritmica,
-            "H": H_logaritmica,
-            "D": D_logaritmica,
-            "c": c_logaritmica,
-            "x_bar": x_bar_logaritmica,
-            "x_star": x_star_logaritmica,
-            "p": p_logaritmica,
-            "giorno_picco": giorno_picco_logaritmica,
-        },
+        "quadratica": risultato_quadratico,
+        "logaritmica": risultato_logaritmico,
     }
 
 
@@ -2332,29 +1676,39 @@ def genera_grafici_confronto(risultati_confronto):
     logaritmica = risultati_confronto["logaritmica"]
 
     plot_dinamica_compartimenti_stackelberg(
-        t, quadratica["S"], quadratica["I"], quadratica["R"], N, beta, gamma, R0, quadratica["giorno_picco"],
-        H=quadratica["H"],
-        D=quadratica["D"],
+        t, quadratica.S, quadratica.I, quadratica.R,
+        parametri_epidemiologici_default,
+        int(quadratica.I.argmax()),
+        H=quadratica.H,
+        D=quadratica.D,
         simulation_label="quadratica",
         output_path="sir_compartimenti_stackelberg_quadratica.png",
     )
     plot_controllo_e_comportamento_stackelberg(
-        t, quadratica["S"], quadratica["I"], quadratica["c"], quadratica["x_bar"], quadratica["x_star"], quadratica["p"],
-        H=quadratica["H"],
+        t, quadratica.S, quadratica.I, quadratica.c_schedule,
+        quadratica.x_bar_schedule, quadratica.x_star_schedule,
+        quadratica.p_rischio_schedule,
+        H=quadratica.H,
+        parametri_costo=parametri_costo_default,
         simulation_label="quadratica",
         output_path="sir_stackelberg_analisi_quadratica.png",
     )
 
     plot_dinamica_compartimenti_stackelberg(
-        t, logaritmica["S"], logaritmica["I"], logaritmica["R"], N, beta, gamma, R0, logaritmica["giorno_picco"],
-        H=logaritmica["H"],
-        D=logaritmica["D"],
+        t, logaritmica.S, logaritmica.I, logaritmica.R,
+        parametri_epidemiologici_default,
+        int(logaritmica.I.argmax()),
+        H=logaritmica.H,
+        D=logaritmica.D,
         simulation_label="logaritmica",
         output_path="sir_compartimenti_stackelberg_logaritmica.png",
     )
     plot_controllo_e_comportamento_stackelberg(
-        t, logaritmica["S"], logaritmica["I"], logaritmica["c"], logaritmica["x_bar"], logaritmica["x_star"], logaritmica["p"],
-        H=logaritmica["H"],
+        t, logaritmica.S, logaritmica.I, logaritmica.c_schedule,
+        logaritmica.x_bar_schedule, logaritmica.x_star_schedule,
+        logaritmica.p_rischio_schedule,
+        H=logaritmica.H,
+        parametri_costo=parametri_costo_default,
         simulation_label="logaritmica",
         output_path="sir_stackelberg_analisi_logaritmica.png",
     )
